@@ -1,0 +1,93 @@
+# Atomic-Lab C2 example configuration for an isolated local-VM lab.
+# Copy to configs/c2.toml and replace certificate/token material as needed.
+# Never bind these listeners to public interfaces.
+
+[log]
+level = "info"
+format = "json"
+
+[database]
+path = "data/c2.sqlite3"
+
+[agent]
+listen = "127.0.0.1:1995"
+tls_cert = "certs/c2-server.crt"
+tls_key = "certs/c2-server.key"
+client_ca = ""
+cert_pin_sha256 = ""
+enroll_token_ttl_hours = 72
+heartbeat_interval_sec = 30
+idle_timeout_sec = 90
+max_frame_bytes = 1048576
+max_agents = 1000
+send_queue = 256
+
+[admin_ssh]
+listen = "127.0.0.1:2222"
+host_key_file = "certs/ssh_host_ed25519_key"
+authorized_keys_file = "configs/admin_authorized_keys"
+max_sessions = 16
+
+[api]
+listen = "127.0.0.1:8443"
+tls_cert = "certs/c2-server.crt"
+tls_key = "certs/c2-server.key"
+read_header_timeout_sec = 5
+read_timeout_sec = 15
+write_timeout_sec = 30
+max_body_bytes = 1048576
+
+[propagator_rpc]
+listen = "127.0.0.1:7443"
+client_ca = "certs/internal-ca.crt"
+server_cert = "certs/c2-internal.crt"
+server_key = "certs/c2-internal.key"
+
+[orchestrator]
+max_active_tasks = 100
+task_timeout_sec = 300
+requeue_after_sec = 60
+
+[vault]
+master_key_file = "secrets/vault.key"
+
+[hub]
+max_frame_bytes = 1048576
+write_deadline_sec = 10
+read_deadline_sec = 120
+
+[lab]
+allowed_cidrs = ["127.0.0.0/8", "192.168.56.0/24"]
+protected_ips = ["127.0.0.1"]
+max_targets_per_job = 4096
+auto_expand = false
+
+[artifacts]
+dir = "artifacts"
+public_key_file = "secrets/artifact-signing.pub"
+signing_key_file = "secrets/artifact-signing.key"
+
+# Lab-only automated pipeline scheduler. Keep disabled unless running a disposable lab.
+# When enabled, C2 continuously creates mode=auto jobs while none is pending/running.
+[autopilot]
+enabled = false
+interval_sec = 60
+cidrs = ["192.168.56.0/24"]
+ports = [22, 23, 80, 443, 8009, 9999, 6379, 2375, 8080, 8443, 8888, 2222]
+plugin_ids = []
+check_only = true
+max_exploit_attempts = 1
+concurrency = 8
+artifact_id = ""
+name_prefix = "auto-pipeline"
+# If true, online asset /24 subnets are appended to the next pipeline cycle.
+# Worker -allowed-cidrs remains the hard safety boundary (out-of-scope skipped).
+follow_discovered_subnets = false
+# Optional intelligence discovery (requires SHODAN_API_KEY / CENSYS_API_ID+SECRET env):
+shodan_queries = []
+censys_queries = []
+max_targets = 8192
+discovery_cache_sec = 300
+job_stale_sec = 600
+callback_listen = "127.0.0.1:0"
+callback_advertise_host = "127.0.0.1"

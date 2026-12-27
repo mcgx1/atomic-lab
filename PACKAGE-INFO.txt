@@ -1,0 +1,58 @@
+﻿Atomic-Lab (Go) - packaged build
+Packaged: 2026-12-26 16:27:06 (Asia/Shanghai)
+Source root: Y:\atomic-lab
+
+Contents:
+  cmd/, internal/         Go source
+  bin/                    prebuilt Windows binaries + Linux full/core/MIPS artifacts
+  configs/, scripts/      example config, build/check scripts, detect-bench.ps1
+  docs/, README.md, CHANGELOG.md
+
+Highlights in this build (pass 11):
+  - C2 + agent + worker: TLS1.3 SPKI pin, ATM2, HMAC enrollment, RBAC/audit, SQLite,
+    Ed25519 artifact signing, mTLS worker RPC, autopilot
+  - Task reliability: per-agent task_assignments, task_lease_v1 (TASK_POLL/TASK_ACCEPT),
+    offline redelivery on register/poll, lease fencing + idempotent duplicate results,
+    safe-task retry vs needs_reconcile for side-effect tasks, TTL expiry/cancel
+  - Signed C2 endpoint bundle (internal/rendezvous): Ed25519-signed expiring endpoint list
+    with per-endpoint SPKI pins; agent multi-endpoint failover (-rendezvous-file/-rendezvous-pubkey)
+  - Runtime capability contract: HELLO.caps persisted; API rejects task types not
+    advertised by targeted agents (400 agent_unsupported_task); legacy agents allowed
+  - Post-exploit (opt-in): persist, evasion, packer/loader, stress, stealer, ransom, keylog
+  - Built-in real Linux privesc harnesses: Dirty Pipe CVE-2022-0847 (default amd64),
+    PwnKit CVE-2021-4034 (amd64/arm64 embedded gconv modules), sudo -u#-1 CVE-2019-14287;
+    structured eligibility gates + ATT&CK mapping (docs/ATTACK-COVERAGE.md)
+  - Propagation: SSH/Telnet + exploit plugins (Shellshock, Apache, Struts2, Drupal, Redis,
+    Docker, Log4Shell/Ghostcat/regreSSHion, Redis Lua CVE-2022-0543, Webmin CVE-2019-15107,
+    vsftpd 2.3.4); CredentialPolicy (attempts/delay/backoff/lockout) + 68-entry credpack
+  - Core/full build profiles: -tags atomiccore drops post-exploit/sqlite ->
+    agent-core-linux-amd64 (~7.8 MB), agent-core-linux-mips/mipsle (softfloat)
+  - Offline detection bench script scripts/detect-bench.ps1 (external capa/yara optional)
+
+Verification on build host: gofmt clean; go vet -unsafeptr=false ./... exit 0;
+go test -count=1 ./... 28 packages ok; build-all.ps1 -Matrix OK; atomiccore deps contain
+no modernc.org/sqlite. Runtime verification on real vulnerable Linux VMs still pending.
+Lab VMs only. Rebuild: .\scripts\build-all.ps1 -Matrix; check: .\scripts\check-all.ps1
+
+bin/ artifacts:
+  agent.exe                          12524544 bytes
+  agent-core-linux-amd64              7782560 bytes
+  agent-core-linux-mips               8585407 bytes
+  agent-core-linux-mipsle             8585407 bytes
+  agent-linux-386                    12103840 bytes
+  agent-linux-amd64                  12652704 bytes
+  agent-linux-amd64-experimental     12652704 bytes
+  agent-linux-arm64                  11862176 bytes
+  agent-linux-armv5                  12583072 bytes
+  agent-linux-armv7                  12386464 bytes
+  c2.exe                             13676544 bytes
+  c2-tool.exe                        10034688 bytes
+  enumerator.exe                      7587328 bytes
+  loader.exe                          2244608 bytes
+  loader-linux-amd64                  1945760 bytes
+  packer.exe                          2139136 bytes
+  propagator.exe                      6105600 bytes
+  propagator-worker.exe              12297216 bytes
+  ransom.exe                          4499968 bytes
+  stress.exe                          7279616 bytes
+  stress-linux-amd64                  7119008 bytes

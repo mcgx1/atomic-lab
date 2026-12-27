@@ -1,0 +1,14 @@
+# Build outputs and runtime secrets/data
+/bin/
+/data/
+/certs/
+/secrets/
+/artifacts/
+/logs/
+/.smoke/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*-test-*
+agent-test-*/
+*.tmp
