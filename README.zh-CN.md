@@ -8,7 +8,8 @@
 ![GO](https://img.shields.io/badge/GO-1.x-00add8?style=for-the-badge&logo=go&logoColor=white)
 ![PLATFORMS](https://img.shields.io/badge/PLATFORMS-Windows%20%7C%20Linux%20%7C%20ARM%20%7C%20MIPS-38bdf8?style=for-the-badge)
 ![BINARIES](https://img.shields.io/badge/PREBUILT-35%20BINARIES-ffb020?style=for-the-badge)
-![TESTS](https://img.shields.io/badge/go%20test-28%20PACKAGES%20OK-00ff9d?style=for-the-badge)
+![BUILD](https://img.shields.io/badge/go%20build%20%2B%20vet-OK-00ff9d?style=for-the-badge)
+[![TELEGRAM](https://img.shields.io/badge/Telegram-@hacknetmcgx-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/hacknetmcgx)
 
 # Atomic-Lab
 
@@ -208,6 +209,8 @@ bin\
 
 <div align="center">
 
+### ✈️ Telegram：[@hacknetmcgx](https://t.me/hacknetmcgx)
+
 ### 🏴 推荐交流社区：Hack Forums
 
 ### 👉 [https://hackforums.net/](https://hackforums.net/)
@@ -217,6 +220,7 @@ bin\
 **Hack Forums** 是一个面向黑客与渗透测试爱好者的免费在线讨论社区，成立于 **2005 年**，涵盖从计算机安全到编程开发、从工具分享到技术教程的广泛话题。你可以在论坛里交流思路、分享教程、获取从合法渗透测试工具到恶意软件研究的各种资源。
 
 - 🧵 在 Hack Forums 发帖 / 回帖时，欢迎附上本仓库地址，让更多人看到 **免费的 Atomic-Lab**
+- ✈️ Telegram 联系方式：[@hacknetmcgx](https://t.me/hacknetmcgx)
 - 🐙 GitHub 仓库（源码与 Issue）：`https://github.com/mcgx1/atomic-lab`
 - 📣 宣传文案已备好：[论坛帖子（English）](FORUM-POST.md)
 
@@ -253,7 +257,7 @@ Windows x64，Linux 386 / amd64 / arm64 / armv5 / armv7，以及 MIPS / MIPSle�
 <details>
 <summary><b>我在哪儿能讨论、提问、找同好？</b></summary>
 <br>
-<a href="https://hackforums.net/">Hack Forums — https://hackforums.net/</a>，免费开放的在线技术社区，2005 年成立。也可以在 GitHub Issues 里反馈。
+<a href="https://t.me/hacknetmcgx">Telegram — @hacknetmcgx</a> 直接联系，或前往 <a href="https://hackforums.net/">Hack Forums — https://hackforums.net/</a>，免费开放的在线技术社区，2005 年成立。也可以在 GitHub Issues 里反馈。
 </details>
 
 ---
@@ -262,7 +266,7 @@ Windows x64，Linux 386 / amd64 / arm64 / armv5 / armv7，以及 MIPS / MIPSle�
 
 **Atomic-Lab** · Free forever · Written in Go 🧪
 
-Hack Forums · [https://hackforums.net/](https://hackforums.net/) · GitHub · `https://github.com/mcgx1/atomic-lab`
+Telegram · [@hacknetmcgx](https://t.me/hacknetmcgx) · Hack Forums · [https://hackforums.net/](https://hackforums.net/) · GitHub · `https://github.com/mcgx1/atomic-lab`
 
 <sub>仅用于隔离实验环境与授权靶场 · Use only in isolated labs and authorized environments.</sub>
 

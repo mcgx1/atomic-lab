@@ -1,4 +1,4 @@
-﻿# Hack Forums 发帖文案（English · 手机可直接复制）
+# Hack Forums 发帖文案（English · 手机可直接复制）
 
 > Hack Forums 是英文论坛，以下为可直接粘贴的英文帖；仓库地址已按 `mcgx1/atomic-lab` 填好。
 > 建议发在 **Software / Coding / Releases / Marketplace 的 Free 区**（按论坛当前板块规则选释放/分享类标签）。
@@ -142,6 +142,7 @@ Because tools shouldn't have paywalls. No locked "premium" tier, no activation s
 
 LINKS
 GitHub: https://github.com/mcgx1/atomic-lab
+Telegram: @hacknetmcgx -> https://t.me/hacknetmcgx
 Community: Hack Forums -> https://hackforums.net/
 
 Drop a reply below with questions, feedback or feature requests. Star the repo if you want more updates.
@@ -199,6 +200,7 @@ cd atomic-lab
 
 [b][size=x-large]LINKS[/size][/b]
 GitHub: [url=https://github.com/mcgx1/atomic-lab]https://github.com/mcgx1/atomic-lab[/url]
+Telegram: [url=https://t.me/hacknetmcgx]@hacknetmcgx[/url]
 Community: Hack Forums — [url=https://hackforums.net/]https://hackforums.net/[/url]
 
 [b][color=#c00000]Lab use only.[/color][/b] For isolated local VM labs and authorized environments only. Do not use against systems you don't own or lack written permission to test.

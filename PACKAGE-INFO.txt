@@ -1,4 +1,4 @@
-﻿Atomic-Lab (Go) - packaged build
+Atomic-Lab (Go) - packaged build
 Packaged: 2026-12-26 16:27:06 (Asia/Shanghai)
 Source root: Y:\atomic-lab
 
@@ -56,3 +56,8 @@ bin/ artifacts:
   ransom.exe                          4499968 bytes
   stress.exe                          7279616 bytes
   stress-linux-amd64                  7119008 bytes
+
+Contact:
+  Telegram: @hacknetmcgx  (https://t.me/hacknetmcgx)
+  Community: Hack Forums  (https://hackforums.net/)
+  GitHub: https://github.com/mcgx1/atomic-lab

@@ -8,7 +8,8 @@
 ![GO](https://img.shields.io/badge/GO-1.x-00add8?style=for-the-badge&logo=go&logoColor=white)
 ![PLATFORMS](https://img.shields.io/badge/PLATFORMS-Windows%20%7C%20Linux%20%7C%20ARM%20%7C%20MIPS-38bdf8?style=for-the-badge)
 ![BINARIES](https://img.shields.io/badge/PREBUILT-35%20BINARIES-ffb020?style=for-the-badge)
-![TESTS](https://img.shields.io/badge/go%20test-28%20PACKAGES%20OK-00ff9d?style=for-the-badge)
+![BUILD](https://img.shields.io/badge/go%20build%20%2B%20vet-OK-00ff9d?style=for-the-badge)
+[![TELEGRAM](https://img.shields.io/badge/Telegram-@hacknetmcgx-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/hacknetmcgx)
 
 # Atomic-Lab
 
@@ -208,6 +209,8 @@ bin\
 
 <div align="center">
 
+### ✈️ Telegram: [@hacknetmcgx](https://t.me/hacknetmcgx)
+
 ### 🏴 Recommended community: Hack Forums
 
 ### 👉 [https://hackforums.net/](https://hackforums.net/)
@@ -217,6 +220,7 @@ bin\
 **Hack Forums** is a free online discussion community for hackers and penetration-testing enthusiasts, founded in **2005**. It spans everything from computer security and programming to tool sharing and tutorials — a place to exchange ideas, share write-ups, and find resources ranging from legitimate pentest tooling to malware research.
 
 - 🧵 When you post or reply on Hack Forums, feel free to drop the repo link so more people discover **the free Atomic-Lab**
+- ✈️ Telegram contact: [@hacknetmcgx](https://t.me/hacknetmcgx)
 - 🐙 GitHub repo (source & issues): `https://github.com/mcgx1/atomic-lab`
 - 📣 Promo copy is ready to paste: [Forum post (English)](FORUM-POST.md) · [README (中文)](README.zh-CN.md)
 
@@ -253,7 +257,7 @@ They exist to rehearse detection and response in isolated ranges. Every one is a
 <details>
 <summary><b>Where can I discuss, ask questions and meet people?</b></summary>
 <br>
-<a href="https://hackforums.net/">Hack Forums — https://hackforums.net/</a>, a free and open online community founded in 2005. You can also open a GitHub Issue.
+<a href="https://t.me/hacknetmcgx">Telegram — @hacknetmcgx</a> for direct contact, or <a href="https://hackforums.net/">Hack Forums — https://hackforums.net/</a>, a free and open online community founded in 2005. You can also open a GitHub Issue.
 </details>
 
 ---
@@ -262,7 +266,7 @@ They exist to rehearse detection and response in isolated ranges. Every one is a
 
 **Atomic-Lab** · Free forever · Written in Go 🧪
 
-Hack Forums · [https://hackforums.net/](https://hackforums.net/) · GitHub · `https://github.com/mcgx1/atomic-lab`
+Telegram · [@hacknetmcgx](https://t.me/hacknetmcgx) · Hack Forums · [https://hackforums.net/](https://hackforums.net/) · GitHub · `https://github.com/mcgx1/atomic-lab`
 
 <sub>For isolated lab and authorized environments only · Use responsibly and legally.</sub>
 
