@@ -91,3 +91,29 @@ discovery_cache_sec = 300
 job_stale_sec = 600
 callback_listen = "127.0.0.1:0"
 callback_advertise_host = "127.0.0.1"
+
+# Optional Tox DHT operator channel (ToxNetV2 integration). Disabled by default.
+# The transport is an external cgo sidecar (integrations/toxnetv2/cmd/tox-transport)
+# that speaks newline-delimited JSON on stdin/stdout; C2 runs the control-plane
+# router in-process. When transport_bin is empty, C2 attaches the router to its
+# own stdin/stdout and expects a supervisor to pipe a transport into it.
+[toxnet]
+enabled = false
+# 64-char hex Tox public keys with full access: read + exec/mass/cancel.
+# Empty disables mutation; all commands are denied if both lists are empty.
+admins = []
+# 64-char hex Tox public keys limited to help, stats, list, and tasks.
+# Must not overlap with admins; admins + readonly_admins max 64 total.
+readonly_admins = []
+transport_bin = ""
+transport_args = []
+workers = 8
+max_reply_bytes = 32768
+task_ttl_sec = 300
+# Per-admin token bucket: sustained commands per minute (1-600) and burst (1-1000).
+rate_limit_per_min = 30
+rate_burst = 10
+# Require {"id":"...","cmd":"..."} envelopes for exec, mass, masslinux, masswin,
+# and cancel. Plain-text mutations are rejected before any task is created.
+# Code default is false for backward compatibility; the example enables it.
+require_envelope_id = true

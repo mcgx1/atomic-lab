@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
   <img src="assets/banner.svg" alt="Atomic-Lab — The FREE open-source botnet lab framework written in Go" width="100%" />
 </div>
 
@@ -7,7 +7,7 @@
 ![FREE](https://img.shields.io/badge/PRICE-100%25%20FREE-00ff9d?style=for-the-badge)
 ![GO](https://img.shields.io/badge/GO-1.x-00add8?style=for-the-badge&logo=go&logoColor=white)
 ![PLATFORMS](https://img.shields.io/badge/PLATFORMS-Windows%20%7C%20Linux%20%7C%20ARM%20%7C%20MIPS-38bdf8?style=for-the-badge)
-![BINARIES](https://img.shields.io/badge/PREBUILT-21%20BINARIES-ffb020?style=for-the-badge)
+![BINARIES](https://img.shields.io/badge/PREBUILT-35%20BINARIES-ffb020?style=for-the-badge)
 ![TESTS](https://img.shields.io/badge/go%20test-28%20PACKAGES%20OK-00ff9d?style=for-the-badge)
 
 # Atomic-Lab
@@ -15,7 +15,7 @@
 ### The FREE, open-source botnet lab framework written in Go
 
 **Full C2, multi-arch agents, auto-propagation and internal automation — all in one repo.**
-No license key · No subscription · No "pro edition" upsell · Source + 21 prebuilt binaries, given away in full
+No license key · No subscription · No "pro edition" upsell · Source + 35 prebuilt binaries, given away in full
 
 [⚡ Quick start](#-quick-start) · [🧩 What's inside](#-whats-inside) · [🌐 Community](#-community) · [❓ FAQ](#-faq)
 
@@ -39,7 +39,7 @@ Most "free botnets" are free right up until you need a real feature: download th
 | "Free edition" has features cut | **Fully open**: control plane, agents, propagation engine and post-exploitation modules are all in the repo |
 | Binaries only, no source | **Go source + prebuilt binaries** together; `gofmt` clean, `go vet` exit 0, `go test` all green on the build host |
 | Activation server or license key | **None.** No license, no activation code, no license server |
-| Windows only, Linux costs extra | **21 prebuilt artifacts**: Windows, Linux x86 / amd64 / arm64 / armv5 / armv7, MIPS / MIPSle (softfloat) |
+| Windows only, Linux costs extra | **35 prebuilt artifacts** (23 core + 12 opt-in Mirai lab): Windows, Linux x86 / amd64 / arm64 / armv5 / armv7, MIPS / MIPSle (softfloat) |
 | Author disappears, repo dies | Full docs + design notes + changelog in the repo; community discussion on [Hack Forums](https://hackforums.net/) |
 
 > **One line: a free botnet lab framework — not a trial build.** A Star ⭐ is the only thing we ask for.
@@ -78,7 +78,7 @@ One `c2.exe` brings up the **TLS agent gateway + HTTPS REST API + Admin SSH** at
 - Agents take `-rendezvous-file` / `-rendezvous-pubkey` and fail over automatically across endpoints
 - Jittered reconnect and heartbeat ACK tracking
 
-### 4. Agent matrix — 21 prebuilt binaries, ready to run
+### 4. Agent matrix — prebuilt binaries, ready to run
 
 | Target | Artifact | Notes |
 |---|---|---|
@@ -141,7 +141,7 @@ Agent built-ins: heartbeat, idempotency cache, TTL/cancel, 1 MiB output cap, pan
 | `stealer` | Browser credentials, Windows Credential Manager, Linux crypto wallet files (lab demo) |
 | `keylog` | Windows and Linux keylogging lab module |
 | `ransom` | Ransomware simulator with recovery helper (`ransom.exe`, lab only) |
-| `stress` | Capped HTTP / DNS / SYN (Linux) stress-test vectors (`stress.exe` / `stress-linux-amd64`) |
+| `stress` | Capped HTTP / UDP / TCP / DNS / SYN (Linux) and ToxNetV2-derived protocol UDP vectors (`teamspeak`, `raknet`, `openvpn`, `vse`) (`stress.exe` / `stress-linux-amd64`) |
 | `ircbot` | Minimal IRC command channel |
 | `automation` | Scope-filtered wrappers for masscan / zmap / hydra / medusa / Shodan / Censys API clients |
 
@@ -155,11 +155,24 @@ Structured eligibility gates + ATT&CK mapping (`docs/ATTACK-COVERAGE.md`). `loca
 
 ### 9. Engineering & docs — ready to hack on
 
-- **Verified on the build host**: `gofmt` clean, `go vet -unsafeptr=false ./...` exit 0, `go test -count=1 ./...` **28 packages ok**, `build-all.ps1 -Matrix` passes
-- **Docs included**: `docs/PROTOCOL.md` (ATM2), `ARCHITECTURE.md`, `TESTING.md`, `OPERATIONS.md`, `PLUGIN-DEV.md`, `ATTACK-COVERAGE.md`, `LINUX-VULNS.md`, `BOTNET-MARKET-INTELLIGENCE.md`, `LAB-VM.md`, `GITHUB-TOOLS.md`, `DEVELOPMENT-PLAN.md`, `CHANGELOG.md`
+- **Verified on the build host (2026-12-31)**: `gofmt` clean, `go build ./...` and `go vet -unsafeptr=false ./...` pass, `go test -count=1 ./...` passes except the environment-bound Windows HKCU registry test (`internal/persist.TestWindowsRegistryRunKey`, access denied in the sandbox), `build-all.ps1 -Matrix` and `scripts/build-mirai.ps1` pass
+- **Docs included**: `docs/PROTOCOL.md` (ATM2), `ARCHITECTURE.md`, `TESTING.md`, `OPERATIONS.md`, `PLUGIN-DEV.md`, `ATTACK-COVERAGE.md`, `LINUX-VULNS.md`, `BOTNET-MARKET-INTELLIGENCE.md`, `BOTNET-ATTACK-TECHNIQUES.md`, `BOTNET-VULNERABILITY-MATRIX.md`, `BOTNET-ECOSYSTEM.md`, `research/README.md` (GitHub ecosystem + 2025–2026 campaigns), `TOXNET-V2-RESEARCH.md`, `TOXNET-V2-INTEGRATION.md`, `MIRAI-LAB-EDITION.md`, `security/README.md`（后门审计）, `LAB-VM.md`, `GITHUB-TOOLS.md`, `DEVELOPMENT-PLAN.md`, `CHANGELOG.md`
 - **Detection benchmark**: `scripts/detect-bench.ps1` offline bench (external capa / yara optional)
 - **Example config**: `configs/c2.example.toml`, unknown keys rejected, fail-closed defaults
 - Note: runtime verification on real vulnerable VMs is still in progress (see `PACKAGE-INFO.txt`)
+
+---
+
+### 10. Optional Mirai lab edition (opt-in, modernized 2016 stack)
+
+`mirai/` is a separate, opt-in lab stack for exercising the 2016 Mirai protocol; it is **not** wired into Atomic-Lab's TLS/ATM2 agent gateway or `c2`:
+
+- **CNC** (`mirai/mirai/cnc/`): Go module with env/flag configuration, mandatory DB credentials (DSN redacted in logs), parameterized SQL, `sha256:` password verification with legacy plaintext upgrade, loopback-only listeners, bounded connections, default 300 s / 4 concurrent attack limits, and an idempotent `schema.sql` bootstrap (50 top-level Go tests).
+- **Bot** (`mirai/mirai/bot/`): C99 build with compile-time `MIRAI_CNC_HOST/PORT` and `MIRAI_SCAN_CALLBACK_HOST/PORT` (loopback defaults), XOR-encoded endpoint table, and a runtime fail-closed `MIRAI_SCAN_CIDRS` scan allowlist (default `127.0.0.0/8`).
+- **Loader / DLR / tools**: configurable loopback defaults, compile-time macro validation, bounded connections/timeouts/downloads, Go `scanListen` plus C helpers.
+- **Build / verification**: `scripts/build-mirai.ps1` cross-builds the C components with Zig and CNC/scanListen with Go into `bin/mirai/`; the POSIX `mirai/build.sh` wrapper covers host bot + CNC + tools + loader + DLR. The untouched upstream snapshot remains in `third_party/_mirai-2016/`.
+
+Details, quick start and runtime-verification status: [docs/MIRAI-LAB-EDITION.md](docs/MIRAI-LAB-EDITION.md) · component README: [mirai/README.md](mirai/README.md).
 
 ---
 
@@ -216,13 +229,13 @@ bin\
 <details>
 <summary><b>Is it really 100% free?</b></summary>
 <br>
-Yes. No license key, no subscription, no feature wall — the source and all 21 prebuilt binaries are in the repo. If it's useful, just give it a Star.
+Yes. No license key, no subscription, no feature wall — the source and all 35 prebuilt binaries are in the repo. If it's useful, just give it a Star.
 </details>
 
 <details>
 <summary><b>Which platforms are supported?</b></summary>
 <br>
-Windows x64; Linux 386 / amd64 / arm64 / armv5 / armv7; and MIPS / MIPSle (softfloat slim core). That's 8 platform/arch targets and 21 prebuilt artifacts.
+Windows x64; Linux 386 / amd64 / arm64 / armv5 / armv7; and MIPS / MIPSle (softfloat slim core). That's 8 platform/arch targets and 35 prebuilt artifacts (23 core + 12 opt-in Mirai lab).
 </details>
 
 <details>

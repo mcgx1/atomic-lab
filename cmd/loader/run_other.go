@@ -17,7 +17,10 @@ func runPayload(payload []byte) error {
 		return err
 	}
 	defer os.Remove(path)
-	cmd := exec.Command(path, os.Args[1:]...)
+	argv := buildPayloadArgv(os.Args[0], os.Args[1:])
+	cmd := exec.Command(path, argv[1:]...)
+	cmd.Args = argv
+	cmd.Env = filterPackEnv(os.Environ())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

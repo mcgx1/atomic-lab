@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
   <img src="assets/banner.svg" alt="Atomic-Lab — 免费开源的僵尸网络实验框架" width="100%" />
 </div>
 
@@ -7,7 +7,7 @@
 ![FREE](https://img.shields.io/badge/PRICE-100%25%20FREE-00ff9d?style=for-the-badge)
 ![GO](https://img.shields.io/badge/GO-1.x-00add8?style=for-the-badge&logo=go&logoColor=white)
 ![PLATFORMS](https://img.shields.io/badge/PLATFORMS-Windows%20%7C%20Linux%20%7C%20ARM%20%7C%20MIPS-38bdf8?style=for-the-badge)
-![BINARIES](https://img.shields.io/badge/PREBUILT-21%20BINARIES-ffb020?style=for-the-badge)
+![BINARIES](https://img.shields.io/badge/PREBUILT-35%20BINARIES-ffb020?style=for-the-badge)
 ![TESTS](https://img.shields.io/badge/go%20test-28%20PACKAGES%20OK-00ff9d?style=for-the-badge)
 
 # Atomic-Lab
@@ -15,7 +15,7 @@
 ### 免费、开源、Go 写的僵尸网络实验框架
 
 **把 C2、Agent、自动传播、内网自动化，全部装进一个仓库。**
-不卖会员 · 不搞订阅 · 没有"专业版解锁" · 源码 + 21 个预编译二进制一次给全
+不卖会员 · 不搞订阅 · 没有"专业版解锁" · 源码 + 35 个预编译二进制一次给全
 
 [⚡ 快速开始](#-三步上手) · [🧩 能力全景](#-能力全景) · [🌐 社区](#-社区--交流) · [❓ FAQ](#-faq)
 
@@ -39,7 +39,7 @@
 | "免费版"功能被砍 | **全功能开源**：控制面、Agent、传播引擎、后渗透模块全在仓库里 |
 | 只给二进制，不敢给源码 | **Go 源码 + 预编译二进制**一起给，`gofmt / go vet / go test` 构建主机全绿 |
 | 下载完还要加群买授权 | **不需要授权、不需要激活码、没有 License Server** |
-| 只支持 Windows，Linux 要加钱 | **21 个预编译产物**：Windows、Linux x86 / amd64 / arm64 / armv5 / armv7、MIPS / MIPSle（softfloat） |
+| 只支持 Windows，Linux 要加钱 | **35 个预编译产物**（23 个核心 + 12 个可选 Mirai 实验栈）：Windows、Linux x86 / amd64 / arm64 / armv5 / armv7、MIPS / MIPSle（softfloat） |
 | 作者跑路、仓库断更 | 完整文档 + 设计报告 + 变更日志都在仓库，社区在 [Hack Forums](https://hackforums.net/) 持续交流 |
 
 > **一句话：免费的僵尸网络框架，不是试用版。** 点个 Star 就是对我们最大的支持 ⭐
@@ -78,7 +78,7 @@
 - Agent 支持 `-rendezvous-file` / `-rendezvous-pubkey`，多端点自动 failover
 - 断线重连带抖动（jitter），心跳 ACK 追踪
 
-### 4. Agent 矩阵 —— 21 个预编译二进制开箱即用
+### 4. Agent 矩阵 —— 预编译二进制开箱即用
 
 | 目标平台 | 产物 | 说明 |
 |---|---|---|
@@ -141,7 +141,7 @@ Agent 内置：心跳、幂等缓存、TTL/取消、1 MiB 输出上限、panic r
 | `stealer` | 浏览器凭据、Windows Credential Manager、Linux 加密钱包文件采集（实验演示） |
 | `keylog` | Windows 与 Linux 键盘记录实验模块 |
 | `ransom` | 勒索模拟器 + 恢复辅助（`ransom.exe`，仅实验室） |
-| `stress` | 受限速上限的 HTTP / DNS / SYN（Linux）压力测试向量（`stress.exe` / `stress-linux-amd64`） |
+| `stress` | 受限速上限的 HTTP / UDP / TCP / DNS / SYN（Linux）压力测试向量，以及从 ToxNetV2 移植的协议型 UDP 向量（`teamspeak`、`raknet`、`openvpn`、`vse`）（`stress.exe` / `stress-linux-amd64`） |
 | `ircbot` | 极简 IRC 命令通道 |
 | `automation` | 作用域过滤的外部工具编排：masscan / zmap / hydra / medusa / Shodan / Censys API 客户端 |
 
@@ -155,11 +155,24 @@ Agent 内置：心跳、幂等缓存、TTL/取消、1 MiB 输出上限、panic r
 
 ### 9. 工程化与文档 —— 拿来就能改
 
-- **构建主机验证**：`gofmt` 干净、`go vet -unsafeptr=false ./...` 退出码 0、`go test -count=1 ./...` **28 个包全部 ok**、`build-all.ps1 -Matrix` 构建矩阵通过
-- **文档齐全**：`docs/PROTOCOL.md`（ATM2 协议）、`ARCHITECTURE.md`、`TESTING.md`、`OPERATIONS.md`、`PLUGIN-DEV.md`、`ATTACK-COVERAGE.md`、`LINUX-VULNS.md`、`BOTNET-MARKET-INTELLIGENCE.md`、`LAB-VM.md`、`GITHUB-TOOLS.md`、`DEVELOPMENT-PLAN.md`、`CHANGELOG.md`
+- **构建主机验证（2026-12-31）**：`gofmt` 干净、`go build ./...` 与 `go vet -unsafeptr=false ./...` 通过、`go test -count=1 ./...` 除环境相关的 Windows HKCU 注册表测试（`internal/persist.TestWindowsRegistryRunKey`，沙箱拒绝写）外通过、`build-all.ps1 -Matrix` 与 `scripts/build-mirai.ps1` 通过
+- **文档齐全**：`docs/PROTOCOL.md`（ATM2 协议）、`ARCHITECTURE.md`、`TESTING.md`、`OPERATIONS.md`、`PLUGIN-DEV.md`、`ATTACK-COVERAGE.md`、`LINUX-VULNS.md`、`BOTNET-MARKET-INTELLIGENCE.md`、`BOTNET-ATTACK-TECHNIQUES.md`、`BOTNET-VULNERABILITY-MATRIX.md`、`BOTNET-ECOSYSTEM.md`、`research/README.md`（GitHub 生态 + 2025–2026 活动）、`TOXNET-V2-RESEARCH.md`、`TOXNET-V2-INTEGRATION.md`、`MIRAI-LAB-EDITION.md`、`security/README.md`（后门审计）、`LAB-VM.md`、`GITHUB-TOOLS.md`、`DEVELOPMENT-PLAN.md`、`CHANGELOG.md`
 - **检测基准**：`scripts/detect-bench.ps1` 离线检测基准（外部 capa / yara 可选）
 - **示例配置**：`configs/c2.example.toml`，未知键直接拒绝，fail-closed 默认值
 - 说明：真实漏洞 VM 上的运行时验证仍在推进中（见 `PACKAGE-INFO.txt`）
+
+---
+
+### 10. 可选的 Mirai 实验室版（opt-in，2016 源码现代化）
+
+`mirai/` 是可选的 Mirai 实验栈，与 Atomic-Lab 的 TLS/ATM2 Agent 协议及 `c2` 完全分离：
+
+- **CNC**（`mirai/mirai/cnc/`）：Go 模块；环境变量/flag 配置；数据库凭据必填且 DSN 在日志中脱敏；参数化 SQL；`sha256:` 密码校验（旧明文首次登录透明升级）；admin/API 默认仅监听回环；连接与攻击并发有界，默认单次攻击 300 s、全局并发 4；`schema.sql` 幂等建表与引导账号（50 个顶层 Go 测试）。
+- **Bot**（`mirai/mirai/bot/`）：C99 构建；编译期 `MIRAI_CNC_HOST/PORT` 与 `MIRAI_SCAN_CALLBACK_HOST/PORT`（默认回环）；端点表 XOR 混淆；运行时 `MIRAI_SCAN_CIDRS` 扫描白名单，默认 `127.0.0.0/8`，非法值 fail-closed。
+- **Loader / DLR / tools**：可配置回环默认值、编译期宏校验、连接/超时/下载上限；Go `scanListen` + C 辅助工具。
+- **构建与验证**：`scripts/build-mirai.ps1` 用 Zig 交叉编译 C 组件、用 Go 构建 CNC/scanListen，产物在 `bin/mirai/`；POSIX 包装器 `mirai/build.sh` 覆盖 host bot + CNC + tools + loader + DLR。未改动的上游快照保留在 `third_party/_mirai-2016/`。
+
+快速开始、配置项与运行时验证边界见 [docs/MIRAI-LAB-EDITION.md](docs/MIRAI-LAB-EDITION.md) 与 [mirai/README.md](mirai/README.md)。
 
 ---
 
@@ -216,13 +229,13 @@ bin\
 <details>
 <summary><b>真的完全免费吗？</b></summary>
 <br>
-真的。没有 License Key、没有订阅、没有功能墙，源码和 21 个预编译二进制都在仓库里。觉得好用，给个 Star。
+真的。没有 License Key、没有订阅、没有功能墙，源码和 35 个预编译二进制都在仓库里。觉得好用，给个 Star。
 </details>
 
 <details>
 <summary><b>支持哪些平台？</b></summary>
 <br>
-Windows x64，Linux 386 / amd64 / arm64 / armv5 / armv7，以及 MIPS / MIPSle（softfloat 精简 core 版）。共 8 种平台/架构目标、21 个预编译产物。
+Windows x64，Linux 386 / amd64 / arm64 / armv5 / armv7，以及 MIPS / MIPSle（softfloat 精简 core 版）。共 8 种平台/架构目标、35 个预编译产物（23 个核心 + 12 个可选 Mirai 实验栈）。
 </details>
 
 <details>

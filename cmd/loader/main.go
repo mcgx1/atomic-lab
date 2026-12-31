@@ -24,12 +24,22 @@ func main() {
 	if key == "" {
 		key = defaultKey
 	}
-	if len(args) >= 2 && args[0] == "--alpk-key" {
-		key = args[1]
-		args = args[2:]
+	name := os.Getenv("ALPK_NAME")
+	if name == "" {
+		name = defaultName
 	}
-	os.Args = append([]string{os.Args[0]}, args...)
-	container, err := pack.ExtractSelf()
+	var err error
+	key, name, args, err = parseLoaderArgs(args, key, name)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if name == "" {
+		name = os.Args[0]
+	}
+	payloadName = name
+	os.Args = buildPayloadArgv(name, args)
+	container, stub, err := pack.ExtractSelfWithStub()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "loader:", err)
 		os.Exit(2)
@@ -38,7 +48,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "loader: no key (set ALPK_KEY, pass --alpk-key <key>, or build with -X main.defaultKey=...)")
 		os.Exit(2)
 	}
-	payload, err := pack.Decrypt(key, container)
+	var payload []byte
+	if pack.IsBound(container) {
+		// The v2 container authenticates its stub hash; refuse a container
+		// that was bound to a different loader stub.
+		payload, err = pack.DecryptForStub(key, container, stub)
+	} else {
+		payload, err = pack.Decrypt(key, container)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "loader:", err)
 		os.Exit(3)

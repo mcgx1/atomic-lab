@@ -18,9 +18,13 @@ import (
 // VectorConfig selects one DDoS/load vector. Every vector requires an explicit
 // propagation.Scope (allowed CIDRs) and refuses targets outside it.
 type VectorConfig struct {
-	// Vector is one of: http, udp, tcp, syn, slowloris.
+	// Vector is one of: http, udp, tcp, syn, slowloris, slowpost, dnsq,
+	// teamspeak, raknet, raknet-handshake, openvpn, vse.
+	// raknet-handshake is experimental: it sends a minimal fixed-size
+	// RakNet OpenConnectionRequest1 packet (no request2, no MTU padding).
 	Vector string
-	// Targets are host:port literals (IP addresses only) for udp/tcp/syn/slowloris.
+	// Targets are host:port literals (IP addresses only) for every non-http
+	// vector.
 	Targets []string
 	// URLs are http(s) URLs for the http vector.
 	URLs []string
@@ -34,7 +38,11 @@ type VectorConfig struct {
 	MaxRequests int64
 	// Timeout is the per-operation dial/write timeout.
 	Timeout time.Duration
-	// PayloadSize is the UDP/TCP payload size or HTTP body size.
+	// PayloadSize is the UDP/TCP payload size, the HTTP body size, or the
+	// slowpost dribble chunk size (default 1 byte, max 256). Protocol-shaped
+	// vectors (teamspeak, raknet, raknet-handshake, openvpn, vse) keep a fixed
+	// wire format and accept it only as an optional datagram budget (0 = fixed
+	// packet size; values below the packet size or above 1472 are rejected).
 	PayloadSize int
 	// Method is the HTTP verb for the http vector.
 	Method string
@@ -42,6 +50,20 @@ type VectorConfig struct {
 	Randomize bool
 	// RateLimit caps total attempts per second (0 = unlimited).
 	RateLimit int
+	// KeepAlive (http vector) requests keep-alive explicitly and drains
+	// response bodies so the transport reuses connections. Default off.
+	KeepAlive bool
+	// NoCache (http vector) sends "Cache-Control: no-cache" and
+	// "Pragma: no-cache" on every request. Default off.
+	NoCache bool
+	// ValidateResponse (protocol UDP vectors) sends one read-only probe to
+	// the first target before flooding and requires a matching protocol reply.
+	// Supported for vse, raknet, raknet-handshake and openvpn; teamspeak has no
+	// confidently documented reply marker and skips validation. Default off.
+	ValidateResponse bool
+	// ResponseTimeout bounds the validation probe (defaults to Timeout when
+	// zero). Only used when ValidateResponse is true.
+	ResponseTimeout time.Duration
 }
 
 // VectorStats is the outcome of RunVector.
@@ -178,6 +200,9 @@ func RunVector(ctx context.Context, cfg VectorConfig) (VectorStats, error) {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
+	if cfg.ResponseTimeout <= 0 {
+		cfg.ResponseTimeout = timeout
+	}
 	cfg.Concurrency, cfg.Duration, cfg.MaxRequests, cfg.Timeout = conc, duration, maxReq, timeout
 
 	if vector == "http" {
@@ -189,6 +214,7 @@ func RunVector(ctx context.Context, cfg VectorConfig) (VectorStats, error) {
 			URLs: urls, Scope: cfg.Scope, Concurrency: conc, Duration: duration,
 			MaxRequests: int(maxReq), Timeout: timeout, RateLimit: cfg.RateLimit,
 			Method: cfg.Method, BodySize: cfg.PayloadSize, RandomizeHeaders: cfg.Randomize,
+			KeepAlive: cfg.KeepAlive, NoCache: cfg.NoCache,
 		})
 		if err != nil {
 			return VectorStats{}, err
@@ -216,10 +242,22 @@ func RunVector(ctx context.Context, cfg VectorConfig) (VectorStats, error) {
 		return runTCP(ctx, cfg)
 	case "slowloris":
 		return runSlowloris(ctx, cfg)
+	case "slowpost":
+		return runSlowPost(ctx, cfg, slowPostDefaultInterval)
 	case "syn":
 		return runSYN(ctx, cfg)
 	case "dnsq", "dns", "nxdomain":
 		return runDNSQ(ctx, cfg)
+	case "teamspeak":
+		return runProtocolUDP(ctx, cfg, "teamspeak", teamspeakStatusQueryLen, buildTeamSpeakStatusQuery)
+	case "raknet":
+		return runProtocolUDP(ctx, cfg, "raknet", raknetUnconnectedPingLen, buildRakNetUnconnectedPing)
+	case "raknet-handshake":
+		return runProtocolUDP(ctx, cfg, "raknet-handshake", raknetOpenConnectionRequest1Len, buildRakNetOpenConnectionRequest1)
+	case "openvpn":
+		return runProtocolUDP(ctx, cfg, "openvpn", openvpnHardResetLen, buildOpenVPNHardReset)
+	case "vse":
+		return runProtocolUDP(ctx, cfg, "vse", vseA2SInfoQueryLen, buildVSEA2SInfoQuery)
 	default:
 		return VectorStats{}, fmt.Errorf("%w: %s", ErrUnsupportedVector, vector)
 	}

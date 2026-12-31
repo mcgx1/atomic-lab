@@ -227,8 +227,13 @@ func (h *Hub) SendToAgent(agentID string, f *protocol.Frame) error {
 }
 
 // Broadcast queues f for every active session, returning queued and dropped.
+// It iterates the session table under the hub read lock instead of copying a
+// Snapshot first: enqueue is a non-blocking channel offer, so no allocation or
+// callback happens while the lock is held.
 func (h *Hub) Broadcast(f *protocol.Frame) (queued, dropped int) {
-	for _, s := range h.Snapshot() {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, s := range h.bySession {
 		if err := s.enqueue(f); err == nil {
 			queued++
 		} else {

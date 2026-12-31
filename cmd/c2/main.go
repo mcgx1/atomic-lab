@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"atomic-lab/internal/propagation"
 	"atomic-lab/internal/propagatorrpc"
 	"atomic-lab/internal/store"
+	"atomic-lab/internal/toxnet"
 )
 
 func parseLevel(s string) slog.Level {
@@ -169,6 +171,37 @@ func main() {
 		func(ctx context.Context) error { return gw.ListenAndServe(ctx, cfg.Agent.Listen) },
 		func(ctx context.Context) error { return apiSrv.ListenAndServe(ctx, cfg.API.Listen) },
 		adminSrv.ListenAndServe,
+	}
+	if cfg.ToxNet.Enabled {
+		tcfg := toxnet.Config{
+			Store:             st,
+			Hub:               h,
+			Admins:            cfg.ToxNet.Admins,
+			ReadOnlyAdmins:    cfg.ToxNet.ReadOnlyAdmins,
+			RateLimitPerMin:   cfg.ToxNet.RateLimitPerMin,
+			RateBurst:         cfg.ToxNet.RateBurst,
+			RequireEnvelopeID: cfg.ToxNet.RequireEnvelopeID,
+			Workers:           cfg.ToxNet.Workers,
+			MaxReplyBytes:     cfg.ToxNet.MaxReplyBytes,
+			TaskTTLSeconds:    cfg.ToxNet.TaskTTLSeconds,
+			Logger:            logger.With("component", "toxnet"),
+		}
+		transportBin := cfg.ToxNet.TransportBin
+		transportArgs := cfg.ToxNet.TransportArgs
+		// Keep the transport-side friend allowlist aligned with both relay-side
+		// roles. Appending last also overrides any stale value the operator may
+		// have left in transport_args.
+		if transportBin != "" {
+			allowKeys := append(append([]string(nil), cfg.ToxNet.Admins...), cfg.ToxNet.ReadOnlyAdmins...)
+			transportArgs = append(append([]string(nil), transportArgs...), "-allow-pubkeys", strings.Join(allowKeys, ","))
+		}
+		services = append(services, func(ctx context.Context) error {
+			if transportBin != "" {
+				return toxnet.RunWithTransport(ctx, tcfg, transportBin, transportArgs)
+			}
+			return toxnet.Run(ctx, tcfg, os.Stdin, os.Stdout)
+		})
+		logger.Info("toxnet operator channel enabled", "admins", len(cfg.ToxNet.Admins), "readonly_admins", len(cfg.ToxNet.ReadOnlyAdmins), "transport_bin", transportBin, "workers", cfg.ToxNet.Workers, "rate_limit_per_min", cfg.ToxNet.RateLimitPerMin, "rate_burst", cfg.ToxNet.RateBurst, "require_envelope_id", cfg.ToxNet.RequireEnvelopeID)
 	}
 	rpcCfg := cfg.PropagatorRPC
 	if rpcCfg.Listen != "" && fileExists(rpcCfg.ServerCert) && fileExists(rpcCfg.ServerKey) && fileExists(rpcCfg.ClientCA) {

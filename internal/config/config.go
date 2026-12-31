@@ -2,6 +2,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -25,6 +26,7 @@ type Config struct {
 	Lab           LabConfig          `toml:"lab"`
 	Artifacts     ArtifactsConfig    `toml:"artifacts"`
 	Autopilot     AutopilotConfig    `toml:"autopilot"`
+	ToxNet        ToxNetConfig       `toml:"toxnet"`
 }
 
 type LogConfig struct {
@@ -104,6 +106,23 @@ type ArtifactsConfig struct {
 	SigningKeyFile string `toml:"signing_key_file"`
 }
 
+// ToxNetConfig controls the optional Tox DHT operator channel integrated from
+// ToxNetV2. The transport is an external cgo sidecar; the zero-value Enabled
+// keeps the regular TLS gateway as the only control plane.
+type ToxNetConfig struct {
+	Enabled           bool     `toml:"enabled"`
+	Admins            []string `toml:"admins"`
+	ReadOnlyAdmins    []string `toml:"readonly_admins"`
+	TransportBin      string   `toml:"transport_bin"`
+	TransportArgs     []string `toml:"transport_args"`
+	Workers           int      `toml:"workers"`
+	MaxReplyBytes     int      `toml:"max_reply_bytes"`
+	TaskTTLSeconds    int      `toml:"task_ttl_sec"`
+	RateLimitPerMin   int      `toml:"rate_limit_per_min"`
+	RateBurst         int      `toml:"rate_burst"`
+	RequireEnvelopeID bool     `toml:"require_envelope_id"`
+}
+
 // AutopilotConfig controls the lab-only C2 scheduler that continuously creates
 // mode=auto propagation jobs for the configured lab CIDRs.
 type AutopilotConfig struct {
@@ -149,6 +168,10 @@ func Default() *Config {
 		NamePrefix: "auto-pipeline", MaxTargets: 8192, DiscoveryCacheSec: 300, JobStaleSec: 600,
 		CallbackListen: "127.0.0.1:0", CallbackAdvertiseHost: "127.0.0.1",
 		Ports: []int{22, 23, 80, 443, 8009, 9999, 6379, 2375, 8080, 8443, 8888, 2222},
+	}
+	c.ToxNet = ToxNetConfig{
+		Enabled: false, Workers: 8, MaxReplyBytes: 32 << 10, TaskTTLSeconds: 300,
+		RateLimitPerMin: 30, RateBurst: 10,
 	}
 	return c
 }
@@ -294,6 +317,58 @@ func (c *Config) Validate() error {
 		if c.Autopilot.JobStaleSec < 30 || c.Autopilot.JobStaleSec > 86400 {
 			return errors.New("config: autopilot job_stale_sec out of range")
 		}
+	}
+	if c.ToxNet.Workers < 1 || c.ToxNet.Workers > 64 {
+		return errors.New("config: toxnet.workers out of range 1..64")
+	}
+	if c.ToxNet.MaxReplyBytes < 512 || c.ToxNet.MaxReplyBytes > 256<<10 {
+		return errors.New("config: toxnet.max_reply_bytes out of range 512..262144")
+	}
+	if c.ToxNet.TaskTTLSeconds < 1 || c.ToxNet.TaskTTLSeconds > 86400 {
+		return errors.New("config: toxnet.task_ttl_sec out of range 1..86400")
+	}
+	if len(c.ToxNet.Admins)+len(c.ToxNet.ReadOnlyAdmins) > 64 {
+		return errors.New("config: toxnet admins and readonly_admins exceed 64 total entries")
+	}
+	seenAdmins := make(map[string]bool, len(c.ToxNet.Admins))
+	for i, raw := range c.ToxNet.Admins {
+		key := strings.ToLower(strings.TrimSpace(raw))
+		if len(key) != 64 {
+			return fmt.Errorf("config: toxnet.admins[%d] must be a 64-char hex Tox public key", i)
+		}
+		if _, err := hex.DecodeString(key); err != nil {
+			return fmt.Errorf("config: toxnet.admins[%d] is not valid hex: %w", i, err)
+		}
+		if seenAdmins[key] {
+			return fmt.Errorf("config: toxnet.admins[%d] duplicates another key", i)
+		}
+		seenAdmins[key] = true
+	}
+	seenReadOnly := make(map[string]bool, len(c.ToxNet.ReadOnlyAdmins))
+	for i, raw := range c.ToxNet.ReadOnlyAdmins {
+		key := strings.ToLower(strings.TrimSpace(raw))
+		if len(key) != 64 {
+			return fmt.Errorf("config: toxnet.readonly_admins[%d] must be a 64-char hex Tox public key", i)
+		}
+		if _, err := hex.DecodeString(key); err != nil {
+			return fmt.Errorf("config: toxnet.readonly_admins[%d] is not valid hex: %w", i, err)
+		}
+		if seenReadOnly[key] {
+			return fmt.Errorf("config: toxnet.readonly_admins[%d] duplicates another key", i)
+		}
+		if seenAdmins[key] {
+			return fmt.Errorf("config: toxnet.readonly_admins[%d] duplicates a key in toxnet.admins", i)
+		}
+		seenReadOnly[key] = true
+	}
+	if c.ToxNet.RateLimitPerMin < 1 || c.ToxNet.RateLimitPerMin > 600 {
+		return errors.New("config: toxnet.rate_limit_per_min out of range 1..600")
+	}
+	if c.ToxNet.RateBurst < 1 || c.ToxNet.RateBurst > 1000 {
+		return errors.New("config: toxnet.rate_burst out of range 1..1000")
+	}
+	if c.ToxNet.Enabled && len(c.ToxNet.Admins)+len(c.ToxNet.ReadOnlyAdmins) == 0 {
+		return errors.New("config: toxnet.enabled requires at least one toxnet.admins or toxnet.readonly_admins public key")
 	}
 	return nil
 }

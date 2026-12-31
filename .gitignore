@@ -12,3 +12,16 @@
 *-test-*
 agent-test-*/
 *.tmp
+tox-transport.data
+*.tox.data
+c2.data
+
+# Mirai lab-edition build outputs and caches
+/mirai/build/
+/mirai/mirai/cnc/cnc
+/mirai/mirai/cnc/cnc.exe
+/mirai/mirai/tools/scanListen
+/mirai/mirai/tools/scanListen.exe
+
+# Downloaded third-party botnet source collection (huge, untrusted)
+/botnet-sources/

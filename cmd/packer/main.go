@@ -35,7 +35,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("read payload: %v", err)
 	}
-	container, err := pack.Encrypt(*key, payload)
+	container, err := pack.EncryptForStub(*key, payload, stub)
 	if err != nil {
 		log.Fatalf("encrypt: %v", err)
 	}

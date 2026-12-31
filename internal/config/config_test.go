@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -79,5 +80,88 @@ func TestParseRejectsInvalidValues(t *testing.T) {
 				t.Fatalf("expected error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestToxNetConfigDefaultsAndValidation(t *testing.T) {
+	cfg, err := Parse([]byte(minimalConfig))
+	if err != nil {
+		t.Fatalf("parse minimal: %v", err)
+	}
+	if cfg.ToxNet.Enabled || cfg.ToxNet.Workers != 8 || cfg.ToxNet.MaxReplyBytes != 32<<10 || cfg.ToxNet.TaskTTLSeconds != 300 ||
+		cfg.ToxNet.RateLimitPerMin != 30 || cfg.ToxNet.RateBurst != 10 || cfg.ToxNet.RequireEnvelopeID ||
+		len(cfg.ToxNet.ReadOnlyAdmins) != 0 {
+		t.Fatalf("unexpected toxnet defaults: %+v", cfg.ToxNet)
+	}
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const readonlyKey = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	enabled := minimalConfig + `
+[toxnet]
+enabled = true
+admins = ["0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"]
+readonly_admins = ["` + readonlyKey + `"]
+transport_bin = "C:/tools/tox-transport.exe"
+transport_args = ["-savedata", "data/tox.data"]
+workers = 4
+max_reply_bytes = 4096
+task_ttl_sec = 120
+rate_limit_per_min = 120
+rate_burst = 20
+require_envelope_id = true
+`
+	cfg, err = Parse([]byte(enabled))
+	if err != nil {
+		t.Fatalf("parse enabled: %v", err)
+	}
+	if !cfg.ToxNet.Enabled || len(cfg.ToxNet.Admins) != 1 || cfg.ToxNet.Workers != 4 || len(cfg.ToxNet.TransportArgs) != 2 {
+		t.Fatalf("toxnet values not applied: %+v", cfg.ToxNet)
+	}
+	if len(cfg.ToxNet.ReadOnlyAdmins) != 1 || cfg.ToxNet.ReadOnlyAdmins[0] != readonlyKey {
+		t.Fatalf("toxnet readonly_admins not applied: %+v", cfg.ToxNet)
+	}
+	if cfg.ToxNet.RateLimitPerMin != 120 || cfg.ToxNet.RateBurst != 20 || !cfg.ToxNet.RequireEnvelopeID {
+		t.Fatalf("toxnet policy values not applied: %+v", cfg.ToxNet)
+	}
+	badCases := []struct {
+		name string
+		body string
+	}{
+		{"enabled without admins", "[toxnet]\nenabled = true\n"},
+		{"short admin", "[toxnet]\nadmins = [\"abcd\"]\n"},
+		{"non-hex admin", "[toxnet]\nadmins = [\"" + strings.Repeat("z", 64) + "\"]\n"},
+		{"duplicate admin", "[toxnet]\nadmins = [\"" + key + "\", \"" + key + "\"]\n"},
+		{"short readonly admin", "[toxnet]\nreadonly_admins = [\"abcd\"]\n"},
+		{"non-hex readonly admin", "[toxnet]\nreadonly_admins = [\"" + strings.Repeat("z", 64) + "\"]\n"},
+		{"duplicate readonly admin", "[toxnet]\nreadonly_admins = [\"" + readonlyKey + "\", \"" + readonlyKey + "\"]\n"},
+		{"overlap admin readonly", "[toxnet]\nadmins = [\"" + key + "\"]\nreadonly_admins = [\"" + strings.ToUpper(key) + "\"]\n"},
+		{"workers high", "[toxnet]\nworkers = 65\n"},
+		{"reply low", "[toxnet]\nmax_reply_bytes = 10\n"},
+		{"ttl high", "[toxnet]\ntask_ttl_sec = 86401\n"},
+		{"rate limit low", "[toxnet]\nrate_limit_per_min = 0\n"},
+		{"rate limit high", "[toxnet]\nrate_limit_per_min = 601\n"},
+		{"rate burst low", "[toxnet]\nrate_burst = 0\n"},
+		{"rate burst high", "[toxnet]\nrate_burst = 1001\n"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse([]byte(minimalConfig + "\n" + tc.body)); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+	var many []string
+	for i := 0; i < 65; i++ {
+		many = append(many, fmt.Sprintf("%q", fmt.Sprintf("%064x", i)))
+	}
+	if _, err := Parse([]byte(minimalConfig + "\n[toxnet]\nadmins = [" + strings.Join(many, ",") + "]\n")); err == nil {
+		t.Fatal("expected error for more than 64 admins")
+	}
+	if _, err := Parse([]byte(minimalConfig + "\n[toxnet]\nadmins = [" + strings.Join(many[:33], ",") + "]\nreadonly_admins = [" + strings.Join(many[33:], ",") + "]\n")); err == nil {
+		t.Fatal("expected error for more than 64 combined admins and readonly_admins")
+	}
+	// A read-only-only channel is valid: it can serve read commands and denies
+	// every mutation because no full admin is configured.
+	if _, err := Parse([]byte(minimalConfig + "\n[toxnet]\nenabled = true\nreadonly_admins = [\"" + readonlyKey + "\"]\n")); err != nil {
+		t.Fatalf("readonly-only channel rejected: %v", err)
 	}
 }

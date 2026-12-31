@@ -56,7 +56,71 @@ var (
 	ErrUnsupported = errors.New("persist: method not supported on this platform")
 	// ErrUnknownMethod is returned for an unknown method name.
 	ErrUnknownMethod = errors.New("persist: unknown persistence method")
+	// ErrUnterminatedBlock is returned when a begin marker exists without a
+	// matching end marker; the input file must be left unchanged.
+	ErrUnterminatedBlock = errors.New("persist: begin marker without matching end marker")
 )
+
+// systemctlExec runs systemctl with args. It is a variable so tests can
+// substitute a fake. A missing systemctl is reported as
+// errSystemctlUnavailable so callers can skip best-effort activation on
+// systems without systemd.
+var systemctlExec = func(args ...string) error {
+	path, err := exec.LookPath("systemctl")
+	if err != nil {
+		return errSystemctlUnavailable
+	}
+	out, err := exec.Command(path, args...).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
+}
+
+var errSystemctlUnavailable = errors.New("systemctl not available")
+
+// systemdShouldCall reports whether systemd unit operations should invoke
+// systemctl. Tests override it to exercise the systemctl path against a temp
+// Root without touching the real host.
+var systemdShouldCall = func(o Options) bool {
+	return o.Root == "" && runtime.GOOS == "linux"
+}
+
+type systemctlReport struct {
+	notes []string
+	errs  []error
+}
+
+// run invokes one systemctl action and records its outcome. A missing
+// systemctl is recorded as a note, not an error (best-effort semantics).
+func (r *systemctlReport) run(user bool, args ...string) {
+	full := append([]string(nil), args...)
+	if user {
+		full = append([]string{"--user"}, full...)
+	}
+	err := systemctlExec(full...)
+	if errors.Is(err, errSystemctlUnavailable) {
+		r.notes = append(r.notes, "systemctl not available; skipped")
+		return
+	}
+	if err != nil {
+		r.notes = append(r.notes, "systemctl "+strings.Join(full, " ")+" failed")
+		r.errs = append(r.errs, fmt.Errorf("systemctl %s: %w", strings.Join(full, " "), err))
+		return
+	}
+	r.notes = append(r.notes, "systemctl "+strings.Join(full, " "))
+}
+
+func (r *systemctlReport) detail() string { return strings.Join(r.notes, "; ") }
+func (r *systemctlReport) err() error     { return errors.Join(r.errs...) }
+
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
 
 // Methods lists the persistence methods available on the current platform.
 func Methods() []string {
@@ -490,11 +554,16 @@ func installSystemd(o Options) (Result, error) {
 		_ = os.WriteFile(want, []byte("../"+o.Name+".service\n"), 0o644)
 		detail = "unit written; wants link fallback: " + linkErr.Error()
 	}
-	if o.Root == "" && runtime.GOOS == "linux" {
-		if _, err := exec.LookPath("systemctl"); err == nil {
-			_ = exec.Command("systemctl", "daemon-reload").Run()
-			_ = exec.Command("systemctl", "enable", o.Name+".service").Run()
-			detail += "; systemctl daemon-reload + enable executed"
+	if systemdShouldCall(o) {
+		var rep systemctlReport
+		rep.run(false, "daemon-reload")
+		rep.run(false, "enable", o.Name+".service")
+		if d := rep.detail(); d != "" {
+			detail += "; " + d
+		}
+		if err := rep.err(); err != nil {
+			detail += "; unit written but activation failed: " + err.Error()
+			return Result{Method: "systemd", Path: unit, Status: "error", Detail: detail}, err
 		}
 	}
 	return Result{Method: "systemd", Path: unit, Status: "installed", Detail: detail}, nil
@@ -502,6 +571,12 @@ func installSystemd(o Options) (Result, error) {
 
 func uninstallSystemd(o Options) (Result, error) {
 	unit, want := systemdUnitPath(o), systemdWantPath(o)
+	existed := pathExists(unit) || pathExists(want)
+	var rep systemctlReport
+	if existed && systemdShouldCall(o) {
+		// Disable before unlinking the unit so systemd can find it.
+		rep.run(false, "disable", o.Name+".service")
+	}
 	var errs []error
 	removed := false
 	for _, p := range []string{want, unit} {
@@ -514,15 +589,28 @@ func uninstallSystemd(o Options) (Result, error) {
 	if len(errs) > 0 {
 		return Result{Method: "systemd", Path: unit, Status: "error", Detail: errors.Join(errs...).Error()}, errors.Join(errs...)
 	}
-	if o.Root == "" && runtime.GOOS == "linux" {
-		if _, err := exec.LookPath("systemctl"); err == nil {
-			_ = exec.Command("systemctl", "daemon-reload").Run()
+	if removed && systemdShouldCall(o) {
+		rep.run(false, "daemon-reload")
+		rep.run(false, "reset-failed", o.Name+".service")
+	}
+	if sysErr := rep.err(); sysErr != nil {
+		base := "removed"
+		if !removed {
+			base = "absent"
 		}
+		return Result{Method: "systemd", Path: unit, Status: "error", Detail: base + "; " + rep.detail() + "; " + sysErr.Error()}, sysErr
 	}
 	if !removed {
-		return Result{Method: "systemd", Path: unit, Status: "absent", Detail: "nothing to remove"}, nil
+		return Result{Method: "systemd", Path: unit, Status: "absent", Detail: joinedDetail("nothing to remove", rep.detail())}, nil
 	}
-	return Result{Method: "systemd", Path: unit, Status: "removed"}, nil
+	return Result{Method: "systemd", Path: unit, Status: "removed", Detail: rep.detail()}, nil
+}
+
+func joinedDetail(a, b string) string {
+	if b == "" {
+		return a
+	}
+	return a + "; " + b
 }
 
 func systemdStatus(o Options) (Result, error) {
@@ -547,25 +635,31 @@ func rcMarker(o Options) (string, string) {
 	return "# atomic-lab:" + o.Name + " begin", "# atomic-lab:" + o.Name + " end"
 }
 
-func stripBlock(data string, begin, end string) string {
+// stripBlock removes complete begin..end marker blocks. If a begin marker has
+// no matching end marker it returns the original data unchanged together with
+// ErrUnterminatedBlock, so a truncated or hand-edited file is never cut to EOF.
+func stripBlock(data string, begin, end string) (string, error) {
 	lines := strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(lines))
 	skipping := false
 	for _, ln := range lines {
 		trimmed := strings.TrimSpace(ln)
-		if trimmed == begin {
-			skipping = true
-			continue
-		}
 		if skipping {
 			if trimmed == end {
 				skipping = false
 			}
 			continue
 		}
+		if trimmed == begin {
+			skipping = true
+			continue
+		}
 		out = append(out, ln)
 	}
-	return strings.Join(out, "\n")
+	if skipping {
+		return data, ErrUnterminatedBlock
+	}
+	return strings.Join(out, "\n"), nil
 }
 
 func installRcLocal(o Options) (Result, error) {
@@ -578,7 +672,11 @@ func installRcLocal(o Options) (Result, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
 	}
-	base := strings.TrimSpace(stripBlock(string(existing), begin, end))
+	base, err := stripBlock(string(existing), begin, end)
+	if err != nil {
+		return Result{Method: "rclocal", Path: path, Status: "error", Detail: err.Error()}, err
+	}
+	base = strings.TrimSpace(base)
 	if base == "" {
 		base = "#!/bin/sh -e"
 	}
@@ -620,7 +718,10 @@ func uninstallRcLocal(o Options) (Result, error) {
 	if !strings.Contains(string(data), begin) {
 		return Result{Method: "rclocal", Path: path, Status: "absent", Detail: "marker not present"}, nil
 	}
-	cleaned := stripBlock(string(data), begin, end)
+	cleaned, err := stripBlock(string(data), begin, end)
+	if err != nil {
+		return Result{Method: "rclocal", Path: path, Status: "error", Detail: err.Error()}, err
+	}
 	if err := os.WriteFile(path, []byte(cleaned), 0o755); err != nil {
 		return Result{}, err
 	}
@@ -723,7 +824,11 @@ func installSSHKey(o Options) (Result, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", path, err))
 			continue
 		}
-		cleaned := stripBlock(string(existing), begin, end)
+		cleaned, err := stripBlock(string(existing), begin, end)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", path, err))
+			continue
+		}
 		if cleaned != "" && !strings.HasSuffix(cleaned, "\n") {
 			cleaned += "\n"
 		}
@@ -756,7 +861,11 @@ func uninstallSSHKey(o Options) (Result, error) {
 		if !strings.Contains(string(data), begin) {
 			continue
 		}
-		cleaned := stripBlock(string(data), begin, end)
+		cleaned, err := stripBlock(string(data), begin, end)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", path, err))
+			continue
+		}
 		if err := os.WriteFile(path, []byte(cleaned), 0o600); err != nil {
 			errs = append(errs, err)
 			continue

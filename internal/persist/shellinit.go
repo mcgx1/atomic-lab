@@ -65,7 +65,11 @@ func installProfile(o Options) (Result, error) {
 			errs = append(errs, err)
 			continue
 		}
-		cleaned := stripBlock(string(existing), begin, end)
+		cleaned, err := stripBlock(string(existing), begin, end)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			continue
+		}
 		cleaned = strings.TrimRight(cleaned, "\n")
 		if cleaned != "" {
 			cleaned += "\n"
@@ -98,9 +102,23 @@ func uninstallProfile(o Options) (Result, error) {
 		if !strings.Contains(string(data), begin) {
 			continue
 		}
-		cleaned := stripBlock(string(data), begin, end)
-		if err := os.WriteFile(p, []byte(cleaned), 0o644); err != nil {
+		fi, err := os.Stat(p)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			continue
+		}
+		mode := fi.Mode().Perm()
+		cleaned, err := stripBlock(string(data), begin, end)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			continue
+		}
+		if err := os.WriteFile(p, []byte(cleaned), mode); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p, err))
 			continue
 		}
 		removed = append(removed, p)
@@ -167,7 +185,11 @@ func installUserCron(o Options) (Result, error) {
 		return Result{Method: "usercron", Status: "error", Detail: err.Error()}, err
 	}
 	begin, end := userCronMarkers(o)
-	cleaned := strings.TrimRight(stripBlock(existing, begin, end), "\n")
+	cleaned, err := stripBlock(existing, begin, end)
+	if err != nil {
+		return Result{Method: "usercron", Status: "error", Detail: err.Error()}, err
+	}
+	cleaned = strings.TrimRight(cleaned, "\n")
 	if cleaned != "" {
 		cleaned += "\n"
 	}
@@ -186,7 +208,11 @@ func uninstallUserCron(o Options) (Result, error) {
 	if !strings.Contains(existing, begin) {
 		return Result{Method: "usercron", Status: "absent", Detail: "marker not present"}, nil
 	}
-	cleaned := strings.TrimRight(stripBlock(existing, begin, end), "\n")
+	cleaned, err := stripBlock(existing, begin, end)
+	if err != nil {
+		return Result{Method: "usercron", Status: "error", Detail: err.Error()}, err
+	}
+	cleaned = strings.TrimRight(cleaned, "\n")
 	if cleaned != "" {
 		cleaned += "\n"
 	}

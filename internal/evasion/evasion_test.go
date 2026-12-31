@@ -3,6 +3,7 @@ package evasion
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -102,6 +103,18 @@ func TestWipeFileOverwritesThenRemoves(t *testing.T) {
 }
 
 func TestMasquerade(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		// On Linux Masquerade overwrites the process's kernel argv memory in
+		// place, which cannot be restored. Verify the observable effect
+		// (/proc/self/cmdline and /proc/self/comm) in a child process.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestMasqueradeLinuxHelper$")
+		cmd.Env = append(os.Environ(), "EVASION_MASQ_HELPER=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("masquerade helper failed: %v\n%s", err, out)
+		}
+		return
+	}
 	orig := append([]string(nil), os.Args...)
 	t.Cleanup(func() { os.Args = orig })
 	if err := Masquerade("kworker/u8:2"); err != nil {
@@ -110,10 +123,40 @@ func TestMasquerade(t *testing.T) {
 	if os.Args[0] != "kworker/u8:2" {
 		t.Fatalf("argv not rewritten: %q", os.Args[0])
 	}
-	if runtime.GOOS == "linux" {
-		comm, err := os.ReadFile("/proc/self/comm")
-		if err != nil || strings.TrimSpace(string(comm)) != "kworker/u8:2" {
-			t.Fatalf("comm not changed: %q %v", comm, err)
+}
+
+// TestMasqueradeLinuxHelper runs only inside the child process started by
+// TestMasquerade and asserts real /proc observability on Linux.
+func TestMasqueradeLinuxHelper(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getenv("EVASION_MASQ_HELPER") != "1" {
+		t.Skip("linux masquerade helper process only")
+	}
+	const want = "kworker/u8:2"
+	if err := Masquerade(want); err != nil {
+		t.Fatalf("masquerade: %v", err)
+	}
+	if os.Args[0] != want {
+		t.Fatalf("os.Args[0] = %q, want %q", os.Args[0], want)
+	}
+	raw, err := os.ReadFile("/proc/self/cmdline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmdline := string(raw)
+	fields := strings.Split(strings.TrimRight(cmdline, "\x00"), "\x00")
+	if len(fields) == 0 || fields[0] != want {
+		t.Fatalf("/proc/self/cmdline first field = %q, want %q (raw %q)", fields, want, cmdline)
+	}
+	for i, f := range fields {
+		if f != want {
+			t.Fatalf("/proc/self/cmdline field %d = %q, want %q (raw %q)", i, f, want, cmdline)
 		}
+	}
+	if strings.Contains(cmdline, "evasion.test") {
+		t.Fatalf("/proc/self/cmdline still leaks old argv tail: %q", cmdline)
+	}
+	comm, err := os.ReadFile("/proc/self/comm")
+	if err != nil || strings.TrimSpace(string(comm)) != want {
+		t.Fatalf("comm not changed: %q %v", comm, err)
 	}
 }

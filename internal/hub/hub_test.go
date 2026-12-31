@@ -85,6 +85,50 @@ func TestMaxAgentsAndBroadcast(t *testing.T) {
 	}
 }
 
+func TestBroadcastCountsQueuedAndDroppedAcrossSessions(t *testing.T) {
+	h := New(testLogger(), 1, 4)
+	open := h.NewSession("open", "agent-open", nil)
+	full := h.NewSession("full", "agent-full", nil)
+	closed := h.NewSession("closed", "agent-closed", nil)
+	for _, s := range []*Session{open, full, closed} {
+		if err := h.Register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prefill := protocol.NewFrame(protocol.TypeHeartbeat, 1, 0, nil)
+	if err := h.SendToAgent("agent-full", prefill); err != nil {
+		t.Fatal(err)
+	}
+	closed.Close("test close")
+
+	f := protocol.NewFrame(protocol.TypeHeartbeatAck, 2, 0, nil)
+	queued, dropped := h.Broadcast(f)
+	if queued != 1 || dropped != 2 {
+		t.Fatalf("broadcast queued=%d dropped=%d, want 1/2", queued, dropped)
+	}
+	if got := <-open.Send; got != f {
+		t.Fatalf("open session got %p, want %p", got, f)
+	}
+	if got := <-full.Send; got != prefill {
+		t.Fatalf("full session got %p, want prefill %p", got, prefill)
+	}
+	if len(closed.Send) != 0 {
+		t.Fatalf("closed session accepted %d frame(s)", len(closed.Send))
+	}
+
+	h.Remove(closed)
+	queued, dropped = h.Broadcast(f)
+	if queued != 2 || dropped != 0 {
+		t.Fatalf("second broadcast queued=%d dropped=%d, want 2/0", queued, dropped)
+	}
+	if got := <-open.Send; got != f {
+		t.Fatalf("open session got %p on second broadcast, want %p", got, f)
+	}
+	if got := <-full.Send; got != f {
+		t.Fatalf("full session got %p on second broadcast, want %p", got, f)
+	}
+}
+
 func TestSweepAndTouch(t *testing.T) {
 	h := New(testLogger(), 4, 4)
 	s := h.NewSession("s", "agent", nil)

@@ -2,6 +2,7 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/hex"
@@ -285,12 +286,13 @@ func (s *Server) handleConn(ctx context.Context, raw net.Conn) {
 
 	// Read loop.
 	for {
-		_ = tlsConn.SetReadDeadline(time.Now().Add(s.IdleTimeout))
+		readAt := time.Now()
+		_ = tlsConn.SetReadDeadline(readAt.Add(s.IdleTimeout))
 		frame, err := protocol.ReadFrame(tlsConn, s.maxFrame())
 		if err != nil {
 			return
 		}
-		sess.Touch(time.Now())
+		sess.Touch(readAt)
 		switch frame.Type {
 		case protocol.TypeHeartbeat:
 			var hb protocol.Heartbeat
@@ -364,6 +366,7 @@ func enqueue(sess *hub.Session, f *protocol.Frame) {
 
 func (s *Server) writePump(ctx context.Context, sess *hub.Session) {
 	conn := sess.Conn
+	w := bufio.NewWriterSize(conn, writeBufferSize)
 	for {
 		select {
 		case <-ctx.Done():
@@ -372,13 +375,45 @@ func (s *Server) writePump(ctx context.Context, sess *hub.Session) {
 		case <-sess.Done:
 			return
 		case f := <-sess.Send:
-			_ = conn.SetWriteDeadline(time.Now().Add(s.WriteTimeout))
-			if err := protocol.WriteFrame(conn, f); err != nil {
+			if err := s.writeBatch(conn, w, f, sess.Send); err != nil {
 				sess.Close("write: " + err.Error())
 				return
 			}
 		}
 	}
+}
+
+const (
+	// writeBatchFrames bounds how many already-queued frames the writer may
+	// coalesce into one connection write. It never waits for more frames.
+	writeBatchFrames = 32
+	// writeBufferSize is per connection (at most MaxConns connections).
+	writeBufferSize = 4 << 10
+)
+
+// writeBatch writes first plus up to writeBatchFrames-1 immediately available
+// frames, then flushes them in one buffered connection write with one write
+// deadline. Ordering and per-queue backpressure are unchanged: the batch only
+// drains frames that were already pending when the writer was ready.
+func (s *Server) writeBatch(conn net.Conn, w *bufio.Writer, first *protocol.Frame, queue <-chan *protocol.Frame) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(s.WriteTimeout))
+	if err := protocol.WriteFrame(w, first); err != nil {
+		// Best-effort delivery of any frames buffered before an encoding error.
+		_ = w.Flush()
+		return err
+	}
+	for i := 1; i < writeBatchFrames; i++ {
+		select {
+		case f := <-queue:
+			if err := protocol.WriteFrame(w, f); err != nil {
+				_ = w.Flush()
+				return err
+			}
+		default:
+			return w.Flush()
+		}
+	}
+	return w.Flush()
 }
 
 // NormalizeScopes is a small helper for future RBAC code.

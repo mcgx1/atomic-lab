@@ -36,6 +36,8 @@ $win = [ordered]@{
     'loader'            = './cmd/loader'
     'stress'            = './cmd/stress'
     'ransom'            = './cmd/ransom'
+    'toxrelayd'         = './cmd/toxrelayd'
+    'botnet-catalog'    = './cmd/botnet-catalog'
 }
 foreach ($name in $win.Keys) {
     & $go build -trimpath -ldflags '-s -w' -o "bin\$name.exe" $win[$name]

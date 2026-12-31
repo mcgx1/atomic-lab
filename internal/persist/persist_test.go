@@ -1,6 +1,7 @@
 package persist
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -451,5 +452,184 @@ func TestUnknownMethodRejected(t *testing.T) {
 	o.Method = "ld-so-preload"
 	if _, err := Install(o); err == nil {
 		t.Fatal("expected unknown method error")
+	}
+}
+
+func TestStripBlockMissingEndLeavesDataUnchanged(t *testing.T) {
+	data := "before\n# begin\npayload line\nafter\n"
+	got, err := stripBlock(data, "# begin", "# end")
+	if !errors.Is(err, ErrUnterminatedBlock) {
+		t.Fatalf("expected ErrUnterminatedBlock, got %v", err)
+	}
+	if got != data {
+		t.Fatalf("data changed when end marker missing:\n%q", got)
+	}
+	// A complete block is still removed.
+	got, err = stripBlock("before\n# begin\npayload\n# end\nafter\n", "# begin", "# end")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "payload") || !strings.Contains(got, "before") || !strings.Contains(got, "after") {
+		t.Fatalf("complete block not removed correctly: %q", got)
+	}
+}
+
+func TestUninstallMissingEndMarkerDoesNotTruncate(t *testing.T) {
+	o := testOptions(t)
+	o.Method = "profile"
+	bashrc := filepath.Join(o.HomeDir, ".bashrc")
+	original := "export EDITOR=vim\n# atomic-lab:systemd-networkd-helper profile begin\nnohup agent &\nAFTER_MUST_SURVIVE=1\n"
+	if err := os.WriteFile(bashrc, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall(o); err == nil {
+		t.Fatal("uninstall with unterminated block should report an error")
+	}
+	data, err := os.ReadFile(bashrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != original {
+		t.Fatalf(".bashrc changed despite missing end marker:\n%q", data)
+	}
+
+	o2 := testOptions(t)
+	o2.Method = "rclocal"
+	rc := rcLocalPath(o2)
+	if err := os.MkdirAll(filepath.Dir(rc), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rcOriginal := "#!/bin/sh -e\n# atomic-lab:systemd-networkd-helper begin\nagent &\nKEEP_THIS=1\n"
+	if err := os.WriteFile(rc, []byte(rcOriginal), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall(o2); err == nil {
+		t.Fatal("rclocal uninstall with unterminated block should report an error")
+	}
+	data, err = os.ReadFile(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != rcOriginal {
+		t.Fatalf("rc.local changed despite missing end marker:\n%q", data)
+	}
+}
+
+func TestUninstallProfilePreservesMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not meaningful on Windows")
+	}
+	o := testOptions(t)
+	o.Method = "profile"
+	bashrc := filepath.Join(o.HomeDir, ".bashrc")
+	original := "export EDITOR=vim\nalias ll='ls -l'\n"
+	if err := os.WriteFile(bashrc, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bashrc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(o); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(bashrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("install changed mode to %o", fi.Mode().Perm())
+	}
+	if _, err := Uninstall(o); err != nil {
+		t.Fatal(err)
+	}
+	fi, err = os.Stat(bashrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("uninstall changed mode to %o, want 600", fi.Mode().Perm())
+	}
+	data, err := os.ReadFile(bashrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != original {
+		t.Fatalf(".bashrc content not restored: %q", data)
+	}
+}
+
+func TestSystemctlErrorsPropagate(t *testing.T) {
+	origExec, origShould := systemctlExec, systemdShouldCall
+	t.Cleanup(func() { systemctlExec, systemdShouldCall = origExec, origShould })
+	var calls []string
+	systemctlExec = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		for _, a := range args {
+			if a == "enable" || a == "disable" {
+				return errors.New("Failed to connect to bus")
+			}
+		}
+		return nil
+	}
+	systemdShouldCall = func(Options) bool { return true }
+
+	o := testOptions(t)
+	o.Method = "systemd"
+	res, err := Install(o)
+	if err == nil || !strings.Contains(err.Error(), "Failed to connect to bus") {
+		t.Fatalf("install should propagate systemctl failure: %v %+v", err, res)
+	}
+	if len(res) != 1 || res[0].Status != "error" {
+		t.Fatalf("install result should be error, got %+v", res)
+	}
+	if _, statErr := os.Stat(systemdUnitPath(o)); statErr != nil {
+		t.Fatalf("unit file should still be written: %v", statErr)
+	}
+
+	calls = nil
+	res, err = Uninstall(o)
+	if err == nil || !strings.Contains(err.Error(), "Failed to connect to bus") {
+		t.Fatalf("uninstall should propagate systemctl failure: %v %+v", err, res)
+	}
+	joined := strings.Join(calls, "|")
+	for _, want := range []string{
+		"disable systemd-networkd-helper.service",
+		"daemon-reload",
+		"reset-failed systemd-networkd-helper.service",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("systemctl calls missing %q: %s", want, joined)
+		}
+	}
+	if _, statErr := os.Stat(systemdUnitPath(o)); !os.IsNotExist(statErr) {
+		t.Fatalf("unit file should still be removed: %v", statErr)
+	}
+
+	// User units go through the same error propagation path.
+	u := testOptions(t)
+	u.Method = "userunit"
+	ures, uerr := Install(u)
+	if uerr == nil || !strings.Contains(uerr.Error(), "Failed to connect to bus") {
+		t.Fatalf("userunit install should propagate systemctl failure: %v %+v", uerr, ures)
+	}
+}
+
+func TestSystemctlUnavailableIsBestEffort(t *testing.T) {
+	origExec, origShould := systemctlExec, systemdShouldCall
+	t.Cleanup(func() { systemctlExec, systemdShouldCall = origExec, origShould })
+	systemctlExec = func(args ...string) error { return errSystemctlUnavailable }
+	systemdShouldCall = func(Options) bool { return true }
+
+	o := testOptions(t)
+	o.Method = "systemd"
+	res, err := Install(o)
+	if err != nil || res[0].Status != "installed" {
+		t.Fatalf("missing systemctl should not fail install: %v %+v", err, res)
+	}
+	if !strings.Contains(res[0].Detail, "not available") {
+		t.Fatalf("detail should mention unavailable systemctl: %+v", res[0])
+	}
+	if _, err := Uninstall(o); err != nil {
+		t.Fatalf("missing systemctl should not fail uninstall: %v", err)
 	}
 }

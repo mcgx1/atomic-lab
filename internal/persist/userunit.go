@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -53,11 +51,16 @@ func installUserUnit(o Options) (Result, error) {
 		_ = os.WriteFile(want, []byte("../"+o.Name+".service\n"), 0o644)
 		detail = "user unit written; wants link fallback: " + err.Error()
 	}
-	if o.Root == "" && runtime.GOOS == "linux" {
-		if _, err := exec.LookPath("systemctl"); err == nil {
-			_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-			_ = exec.Command("systemctl", "--user", "enable", o.Name+".service").Run()
-			detail += "; systemctl --user daemon-reload + enable executed"
+	if systemdShouldCall(o) {
+		var rep systemctlReport
+		rep.run(true, "daemon-reload")
+		rep.run(true, "enable", o.Name+".service")
+		if d := rep.detail(); d != "" {
+			detail += "; " + d
+		}
+		if err := rep.err(); err != nil {
+			detail += "; user unit written but activation failed: " + err.Error()
+			return Result{Method: "userunit", Path: unit, Status: "error", Detail: detail}, err
 		}
 	}
 	return Result{Method: "userunit", Path: unit, Status: "installed", Detail: detail}, nil
@@ -65,6 +68,11 @@ func installUserUnit(o Options) (Result, error) {
 
 func uninstallUserUnit(o Options) (Result, error) {
 	unit, want := userUnitPath(o), userUnitWantPath(o)
+	existed := pathExists(unit) || pathExists(want)
+	var rep systemctlReport
+	if existed && systemdShouldCall(o) {
+		rep.run(true, "disable", o.Name+".service")
+	}
 	var errs []error
 	removed := false
 	for _, p := range []string{want, unit} {
@@ -77,15 +85,21 @@ func uninstallUserUnit(o Options) (Result, error) {
 	if len(errs) > 0 {
 		return Result{Method: "userunit", Path: unit, Status: "error", Detail: errors.Join(errs...).Error()}, errors.Join(errs...)
 	}
-	if o.Root == "" && runtime.GOOS == "linux" {
-		if _, err := exec.LookPath("systemctl"); err == nil {
-			_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+	if removed && systemdShouldCall(o) {
+		rep.run(true, "daemon-reload")
+		rep.run(true, "reset-failed", o.Name+".service")
+	}
+	if sysErr := rep.err(); sysErr != nil {
+		base := "removed"
+		if !removed {
+			base = "absent"
 		}
+		return Result{Method: "userunit", Path: unit, Status: "error", Detail: base + "; " + rep.detail() + "; " + sysErr.Error()}, sysErr
 	}
 	if !removed {
-		return Result{Method: "userunit", Path: unit, Status: "absent", Detail: "nothing to remove"}, nil
+		return Result{Method: "userunit", Path: unit, Status: "absent", Detail: joinedDetail("nothing to remove", rep.detail())}, nil
 	}
-	return Result{Method: "userunit", Path: unit, Status: "removed"}, nil
+	return Result{Method: "userunit", Path: unit, Status: "removed", Detail: rep.detail()}, nil
 }
 
 func userUnitStatus(o Options) (Result, error) {

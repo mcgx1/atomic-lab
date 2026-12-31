@@ -7,6 +7,10 @@ Agent TLS gateway (internal/gateway) ──► ATM2 protocol (internal/protocol)
                                           │
                     cmd/agent (internal/agent) ◄── TLS 1.3 SPKI pin + HMAC enrollment
                                           │
+  Optional Tox operator channel           │
+  Tox client → tox-transport (cgo)        │
+    → internal/toxnet → store/hub ────────┘
+                                          │
                     cmd/propagator (internal/propagation)
                       ├─ Scope allow-list / protected IPs
                       ├─ Engine: SSH connector, Telnet connector
@@ -32,6 +36,9 @@ Agent TLS gateway (internal/gateway) ──► ATM2 protocol (internal/protocol)
 | `internal/api` | HTTPS REST v1, bearer token hash auth, RBAC scopes, task dispatch/cancel, audit |
 | `internal/admin` | SSH public-key admin server, command registry/RBAC, audit, Ed25519 host key auto-create |
 | `internal/agent` | TLS pin verification, HMAC enrollment, heartbeat, task executor (noop/ping), idempotency cache, jittered reconnect |
+| `internal/toxnet` | Optional ToxNetV2-derived operator router: Tox public-key allowlist, SQLite store task creation, replay/idempotency, audit, bounded JSONL relay; `HubNotifier` pushes leases to live sessions |
+| `integrations/toxnetv2` | Separate nested Go module: cgo `tox-transport` sidecar (libtoxcore 0.2.25, savedata, friend allowlist, JSONL) plus pure-Go protocol/bootstrap tests |
+| `cmd/toxrelayd` | Standalone store-only JSONL relay (shares SQLite, no live hub push) |
 | `internal/labcert` | self-signed ECDSA P-256 cert + SPKI pin, TLS 1.3 config |
 | `internal/vault` | AES-256-GCM secret encryption, key file/env management |
 | `internal/artifacts` | manifest.json, SHA-256, Ed25519 signatures, one-time short-lived download tokens, TLS download client |
@@ -66,3 +73,5 @@ Agent TLS gateway (internal/gateway) ──► ATM2 protocol (internal/protocol)
 - HTTP API `Idempotency-Key` is persisted (migration v3) for POST tasks/jobs; non-2xx responses are not cached.
 - `go test -race` requires CGO/gcc; current environment lacks it; regular test/vet pass.
 - No full vulnerable-firmware VM images or automated lab provisioning scripts included.
+- Optional Tox channel: `transport_bin` cgo sidecar requires Linux + libtoxcore >= 0.2.23 (baseline 0.2.25); see `docs/TOXNET-V2-INTEGRATION.md`. It is disabled by default and does not replace the TLS agent transport.
+- `mirai/` is an opt-in, separately built optimized Mirai lab edition (C bot/loader/dlr + Go CNC), not part of the root Go module or wired into Atomic agent tasks. See `docs/MIRAI-LAB-EDITION.md`.

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -35,6 +36,13 @@ type Config struct {
 	RandomizeHeaders bool
 	// RateLimit caps total requests per second across all workers (0 = unlimited).
 	RateLimit int
+	// KeepAlive requests keep-alive explicitly, reuses transport connections,
+	// and drains response bodies (up to keepAliveDrainLimit bytes) so the
+	// connection can be reused. Defaults to false, preserving prior behavior.
+	KeepAlive bool
+	// NoCache sends "Cache-Control: no-cache" and "Pragma: no-cache" on
+	// every request. Defaults to false, preserving prior behavior.
+	NoCache bool
 }
 
 var floodUserAgents = []string{
@@ -61,6 +69,29 @@ var (
 	ErrOutOfScope    = errors.New("stress: URL outside lab scope")
 )
 
+// scopePortForURL returns the effective TCP port a URL will connect to:
+// the explicit port when present, otherwise 80 for http and 443 for https.
+func scopePortForURL(u *url.URL) (int, error) {
+	if u == nil {
+		return 0, errors.New("stress: nil URL")
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return 0, fmt.Errorf("stress: invalid port %q", p)
+		}
+		return n, nil
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return 80, nil
+	case "https":
+		return 443, nil
+	default:
+		return 0, fmt.Errorf("stress: unsupported scheme %q", u.Scheme)
+	}
+}
+
 func Run(ctx context.Context, cfg Config) (Stats, error) {
 	if cfg.Scope == nil {
 		return Stats{}, ErrScopeRequired
@@ -75,7 +106,11 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			return Stats{}, errors.New("stress: invalid http(s) URL: " + raw)
 		}
 		host := u.Hostname()
-		if err := cfg.Scope.Check(propagation.Target{Address: host, Port: 80, Protocol: "http"}); err != nil {
+		port, err := scopePortForURL(u)
+		if err != nil {
+			return Stats{}, errors.New("stress: invalid http(s) URL: " + raw)
+		}
+		if err := cfg.Scope.Check(propagation.Target{Address: host, Port: port, Protocol: "http"}); err != nil {
 			return Stats{}, ErrOutOfScope
 		}
 		parsed = append(parsed, u)
@@ -141,7 +176,11 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 			if u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 				return ErrOutOfScope
 			}
-			if err := cfg.Scope.Check(propagation.Target{Address: u.Hostname(), Port: 80, Protocol: "http"}); err != nil {
+			port, err := scopePortForURL(u)
+			if err != nil {
+				return ErrOutOfScope
+			}
+			if err := cfg.Scope.Check(propagation.Target{Address: u.Hostname(), Port: port, Protocol: "http"}); err != nil {
 				return ErrOutOfScope
 			}
 			return nil
@@ -202,6 +241,13 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 					req.Header.Set("X-Forwarded-For", randomPrivateIP())
 					req.Header.Set("X-Real-IP", randomPrivateIP())
 				}
+				if cfg.NoCache {
+					req.Header.Set("Cache-Control", "no-cache")
+					req.Header.Set("Pragma", "no-cache")
+				}
+				if cfg.KeepAlive {
+					req.Header.Set("Connection", "keep-alive")
+				}
 				resp, err := client.Do(req)
 				if err != nil {
 					if runCtx.Err() != nil {
@@ -210,7 +256,13 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 					atomic.AddInt64(&errCount, 1)
 					continue
 				}
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				if cfg.KeepAlive {
+					// Drain the whole body (bounded) so net/http can put the
+					// connection back into the idle pool for reuse.
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, keepAliveDrainLimit))
+				} else {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				}
 				_ = resp.Body.Close()
 			}
 		}()
@@ -219,6 +271,11 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	transport.CloseIdleConnections()
 	return Stats{Requests: atomic.LoadInt64(&reqCount), Errors: atomic.LoadInt64(&errCount), DurationMs: time.Since(start).Milliseconds()}, nil
 }
+
+// keepAliveDrainLimit bounds how much of a response body KeepAlive mode reads
+// to allow connection reuse (1 MiB). Larger bodies are closed early and the
+// connection is not reused.
+const keepAliveDrainLimit = 1 << 20
 
 func randomPrivateIP() string {
 	return "10." + strconv.Itoa(rand.IntN(256)) + "." + strconv.Itoa(rand.IntN(256)) + "." + strconv.Itoa(1+rand.IntN(254))
