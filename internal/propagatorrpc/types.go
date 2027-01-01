@@ -55,9 +55,12 @@ type Job struct {
 	// Workers also read the raw Spec for "credential_policy" so jobs stored
 	// before this DTO field existed still take effect.
 	CredentialPolicy *CredentialPolicy `json:"credential_policy,omitempty"`
-	Spec             json.RawMessage   `json:"spec,omitempty"`
-	LeaseUntil       int64             `json:"lease_until,omitempty"`
-	LeaseID          string            `json:"lease_id,omitempty"`
+	// CredentialProfile selects a named worker-local encrypted profile.
+	// Empty means the worker's global credential set is used.
+	CredentialProfile string          `json:"credential_profile,omitempty"`
+	Spec              json.RawMessage `json:"spec,omitempty"`
+	LeaseUntil        int64           `json:"lease_until,omitempty"`
+	LeaseID           string          `json:"lease_id,omitempty"`
 }
 
 type LeaseResponse struct {
@@ -84,6 +87,12 @@ type TargetResult struct {
 	RemotePath   string `json:"remote_path,omitempty"`
 	Error        string `json:"error,omitempty"`
 	ElapsedMs    int64  `json:"elapsed_ms,omitempty"`
+	// AgentID/VerifiedAt/Verification are populated only when the worker
+	// itself confirmed a fresh agent check-in for this target. A delivered
+	// artifact without that confirmation must not carry these fields.
+	AgentID      string `json:"agent_id,omitempty"`
+	VerifiedAt   int64  `json:"verified_at,omitempty"`
+	Verification string `json:"verification,omitempty"`
 }
 
 type FindingReport struct {
@@ -132,4 +141,5 @@ type jobSpecJSON struct {
 	RemotePath            string            `json:"remote_path,omitempty"`
 	PerTargetTimeoutSec   int               `json:"per_target_timeout_sec,omitempty"`
 	CredentialPolicy      *CredentialPolicy `json:"credential_policy,omitempty"`
+	CredentialProfile     string            `json:"credential_profile,omitempty"`
 }

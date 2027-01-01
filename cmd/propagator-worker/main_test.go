@@ -97,7 +97,7 @@ func TestRunExploitJobShellshockCheckAndExploit(t *testing.T) {
 }
 
 func TestDeliverySupportAndStatusPriority(t *testing.T) {
-	for _, kind := range []string{"ssh", "telnet", "shellshock-http", "docker-exec", "conn-shell"} {
+	for _, kind := range []string{"ssh", "telnet", "shellshock-http", "docker-exec", "conn-shell", "react2shell-flight-exec", "xwiki-groovy-http"} {
 		if !deliverySupportedKind(kind) {
 			t.Fatalf("kind %q should support delivery", kind)
 		}

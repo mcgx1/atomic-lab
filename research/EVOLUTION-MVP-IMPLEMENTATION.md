@@ -1,5 +1,7 @@
 # Evolution Controller MVP 实现报告
 
+> **阶段说明（后续更新）**：本报告是初始 **dry-run MVP** 的历史记录。随后已在同一代码基础上增加显式、离线的真实本地 build 工厂（`build` / `tick --build`）、`stressonly` 变体、实际 Go 编译、ELF/静态检查与构建账本，详见 [EVOLUTION-BUILD-REPORT.md](EVOLUTION-BUILD-REPORT.md)。当前 `evolution/state.json` 已由该后续流程显式 `resume` 并记录真实构建，不再是本报告 §8 的 rollback 结束状态；阶段一结束时的状态快照保存在 [archive/dryrun-demo-state.json](../evolution/archive/dryrun-demo-state.json)，原 [demo-output.txt](../evolution/demo-output.txt) 与 [test-output.txt](../evolution/test-output.txt) 保留为当时输出。下文中“纯 dry-run / 没有编译或 artifact / `state.json` 最终 halted”等表述仅描述阶段一，已被后续报告补充或取代；最新测试计数与构建限制以新报告为准。
+
 ## 1. 交付结论
 
 已在 `atomic-lab` 内实现一个**独立、仅 dry-run、可回滚、仅使用 Go 标准库**的 Evolution Controller 原型，未改动现有 C2、Agent、propagator 或 stress 代码，未停止 C2/VM，未启动新 Agent，未提交任何任务、构建产物或 enrollment。
@@ -14,7 +16,7 @@
 - 实际执行 rollback 后：`evo-g0001` / `evo-g0002` 为 `rolled_back`，`active_generation_id=evo-g0000`，`halted=true`，`rollback_count=1`；再次 `tick --c2` 返回 `blocked_halted`，未新增 manifest、未访问 C2。
 - 另用单独临时 root 实测了 `tick --c2`：对正在运行的 `https://127.0.0.1:8443` 只做了 `/api/v1/metrics` 与 `/api/v1/agents` 两个 GET，得到 `agents_total=4`、`agents_by_state={"offline":2,"online":2}`、`tasks_total=20`、`propagation_jobs_total=3`、`findings_total=0`。输出与状态中均未出现 token。实时遥测只作诊断，**不自动转成任何 arm 的奖励**。
 
-详细原始证据见 [demo-output.txt](../evolution/demo-output.txt)、[test-output.txt](../evolution/test-output.txt)、[state.json](../evolution/state.json) 与 [c2-live-read.json](../evolution/c2-live-read.json)。
+阶段一原始证据见 [demo-output.txt](../evolution/demo-output.txt)、[test-output.txt](../evolution/test-output.txt)、[archive/dryrun-demo-state.json](../evolution/archive/dryrun-demo-state.json) 与 [c2-live-read.json](../evolution/c2-live-read.json)。
 
 ## 2. 文件清单
 
@@ -457,15 +459,15 @@ empirical mean = 10/11 = 0.9090909090909091
 
 它是 `core` 档相对 baseline `full` 的单基因 profile 变异。同时 tick 先计划了 `evo-g0002`（相对 baseline 仅 heartbeat 30→60，full/raw/info，tags=[]，max_agents=2，parent=`evo-g0000`）供未来评估；本次选中仍是 `evo-g0001`。这满足“选择下一代待构建基因型 + 写计划 manifest”，但**没有**把 `evo-g0001` 标成已构建/已上线。
 
-实际新 manifest `evo-g0002` 位于 [manifest.json](../evolution/generations/evo-g0002/manifest.json)，其 SHA-256 与 [manifest.sha256](../evolution/generations/evo-g0002/manifest.sha256) 及 state 中记录一致。完整 `evo-g0001` 的 manifest SHA-256 为 `29...` 以最终输出文件/state 为准；本报告不复制易受 CreatedAt 影响的其它 digest 以免与最终一次运行不一致。最终运行中 `evo-g0002` digest 见上。
+实际新 manifest `evo-g0002` 位于 [manifest.json](../evolution/generations/evo-g0002/manifest.json)，其 SHA-256 与 [manifest.sha256](../evolution/generations/evo-g0002/manifest.sha256) 及阶段一状态中记录一致。完整 `evo-g0001` 的 manifest digest 保存在 [archive/dryrun-demo-state.json](../evolution/archive/dryrun-demo-state.json) 和当时输出中；本报告不复制易受 CreatedAt 影响、会随重跑变化的其它 digest。最终运行中 `evo-g0002` digest 见上。
 
 ### 8.3 rollback 验证
 
-实际 rollback 输出：`action=rollback`、`rolled_back_generations=["evo-g0001","evo-g0002"]`、`rollback_count=1`、`halted=true`、`active_generation_id=evo-g0000`、`already_in_state=false`。最终 [state.json](../evolution/state.json) 实测：`halted=true`、`rollback_count=1`、`active_generation_id=evo-g0000`、`next_ordinal=3`、状态为 `evo-g0000=baseline, evo-g0001=rolled_back, evo-g0002=rolled_back`；观测与最后选中记录继续保留供审计。随后 `tick --c2` 输出 `status=blocked_halted`，message 为 `evolution: controller is halted: rollback: restore baseline after dry-run demo`，没有新 manifest 或 C2 请求。
+实际 rollback 输出：`action=rollback`、`rolled_back_generations=["evo-g0001","evo-g0002"]`、`rollback_count=1`、`halted=true`、`active_generation_id=evo-g0000`、`already_in_state=false`。阶段一结束时 [state.json](../evolution/state.json) 实测：`halted=true`、`rollback_count=1`、`active_generation_id=evo-g0000`、`next_ordinal=3`、状态为 `evo-g0000=baseline, evo-g0001=rolled_back, evo-g0002=rolled_back`；观测与最后选中记录继续保留供审计。随后 `tick --c2` 输出 `status=blocked_halted`，message 为 `evolution: controller is halted: rollback: restore baseline after dry-run demo`，没有新 manifest 或 C2 请求。该历史快照仍可在 [archive/dryrun-demo-state.json](../evolution/archive/dryrun-demo-state.json) 查看；当前状态见后续构建报告。
 
 ## 9. 接入真实构建/观测的后续步骤
 
-以下均**未实现**，需要后续独立改动与评审：
+以下是阶段一结束时的后续建议，部分已被 [EVOLUTION-BUILD-REPORT.md](EVOLUTION-BUILD-REPORT.md) 的真实本地 build 扩展实现，其余仍未实现，需要后续独立改动与评审：
 
 1. **先接真实 Builder，而不是把 dry-run 当部署。** 为 `cmd/agent` 增加受控的构建期默认值（version、agent-id 前缀等）或受审计的启动包装；目前 `-version`、`-heartbeat`、`-log-level` 是现有 Agent 的运行参数，`agent_id_prefix` 没有现成注入路径。`heartbeat_seconds`/`log_level` 应在部署模板中实际传递或做成 build-time defaults，且需要确认日志级别不会引入敏感输出。不得把任意 ldflags/源码变化当 genotype。
 2. **受控构建与产物验证。** 只从已准入的 Genotype 生成构建参数：`GOOS=linux GOARCH=amd64 CGO_ENABLED=0`、`-trimpath`、full 无 tags / core `-tags atomiccore`；在隔离 staging 中编译，核对 ELF 架构/静态属性、大小上限与行为冒烟。输出二进制哈希、大小、源码版本、Go 版本和产物存储 ID。当前 manifest 故意没有 artifact 字段；应在构建成功后以新 schema/记录引用不可变产物，不在原 dry-run manifest 上改字节。构建器应串行、有超时和清理，不把 token 放命令行或日志。

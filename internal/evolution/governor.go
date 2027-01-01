@@ -88,7 +88,7 @@ func (g Governor) CheckGenotype(gt Genotype) error {
 		if _, bad := forbiddenBuildTags[tag]; bad {
 			return fmt.Errorf("governor: dangerous build tag %q is forbidden", tag)
 		}
-		if tag != TagAtomicCore {
+		if tag != TagAtomicCore && tag != TagStressOnly {
 			return fmt.Errorf("governor: build tag %q is not allow-listed", tag)
 		}
 	}
@@ -98,8 +98,8 @@ func (g Governor) CheckGenotype(gt Genotype) error {
 	if gt.GOOS != TargetLinux || gt.GOARCH != TargetAMD64 {
 		return errors.New("governor: only linux/amd64 is allowed")
 	}
-	if gt.BaseVariant != VariantFull && gt.BaseVariant != VariantCore {
-		return errors.New("governor: only full/core variants are allowed")
+	if gt.BaseVariant != VariantFull && gt.BaseVariant != VariantCore && gt.BaseVariant != VariantStressOnly {
+		return errors.New("governor: only full/core/stressonly variants are allowed")
 	}
 	if gt.Packaging != PackageRaw {
 		return errors.New("governor: only raw packaging is allowed")
@@ -109,6 +109,9 @@ func (g Governor) CheckGenotype(gt Genotype) error {
 	}
 	if gt.BaseVariant == VariantCore && (len(gt.BuildTags) != 1 || gt.BuildTags[0] != TagAtomicCore) {
 		return errors.New("governor: core variant must carry exactly the atomiccore tag")
+	}
+	if gt.BaseVariant == VariantStressOnly && (len(gt.BuildTags) != 1 || gt.BuildTags[0] != TagStressOnly) {
+		return errors.New("governor: stressonly variant must carry exactly the stressonly tag")
 	}
 	if gt.MaxAgents < 1 || gt.MaxAgents > g.policy.MaxAgentsPerGeneration {
 		return fmt.Errorf("governor: genotype requests %d agents, per-generation cap is %d", gt.MaxAgents, g.policy.MaxAgentsPerGeneration)

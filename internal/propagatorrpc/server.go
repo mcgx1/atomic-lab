@@ -161,7 +161,7 @@ func (s *Server) leaseDuration() time.Duration {
 }
 
 func jobFromStore(j *store.PropagationJob) (*Job, error) {
-	out := &Job{ID: j.ID, Name: j.Name, Mode: j.Mode, Concurrency: j.Concurrency, CheckOnly: j.CheckOnly, MaxExploitAttempts: j.MaxExploitAttempts, LeaseUntil: j.LeaseUntil, LeaseID: j.LeaseID}
+	out := &Job{ID: j.ID, Name: j.Name, Mode: j.Mode, Concurrency: j.Concurrency, CheckOnly: j.CheckOnly, MaxExploitAttempts: j.MaxExploitAttempts, CredentialProfile: j.CredentialProfile, LeaseUntil: j.LeaseUntil, LeaseID: j.LeaseID}
 	if j.CIDRs != "" {
 		if err := json.Unmarshal([]byte(j.CIDRs), &out.CIDRs); err != nil {
 			return nil, fmt.Errorf("job %s cidrs: %w", j.ID, err)
@@ -196,6 +196,9 @@ func jobFromStore(j *store.PropagationJob) (*Job, error) {
 		out.RemotePath = spec.RemotePath
 		out.PerTargetTimeoutSec = spec.PerTargetTimeoutSec
 		out.CredentialPolicy = spec.CredentialPolicy
+		if out.CredentialProfile == "" {
+			out.CredentialProfile = spec.CredentialProfile
+		}
 		out.Spec = json.RawMessage(j.SpecJSON)
 	}
 	return out, nil
@@ -304,12 +307,24 @@ func (s *Server) handleResults(w http.ResponseWriter, r *http.Request) {
 		if rr.Address == "" || rr.Port < 1 || rr.Port > 65535 || rr.Status == "" {
 			continue
 		}
-		fp, _ := json.Marshal(map[string]any{"credential_id": rr.CredentialID, "remote_path": rr.RemotePath, "elapsed_ms": rr.ElapsedMs})
+		fpFields := map[string]any{"credential_id": rr.CredentialID, "remote_path": rr.RemotePath, "elapsed_ms": rr.ElapsedMs}
+		agentID := ""
+		if rr.Status == "online" && rr.AgentID != "" {
+			agentID = rr.AgentID
+			fpFields["agent_id"] = rr.AgentID
+			if rr.VerifiedAt != 0 {
+				fpFields["verified_at"] = rr.VerifiedAt
+			}
+			if rr.Verification != "" {
+				fpFields["verification"] = rr.Verification
+			}
+		}
+		fp, _ := json.Marshal(fpFields)
 		proto := rr.Protocol
 		if proto == "" {
 			proto = "tcp"
 		}
-		if _, err := s.Store.UpsertAsset(r.Context(), store.Asset{Address: rr.Address, Port: rr.Port, Protocol: proto, Fingerprint: string(fp), Status: rr.Status, JobID: id, LastSeen: now}); err != nil {
+		if _, err := s.Store.UpsertAsset(r.Context(), store.Asset{Address: rr.Address, Port: rr.Port, Protocol: proto, Fingerprint: string(fp), Status: rr.Status, JobID: id, AgentID: agentID, LastSeen: now}); err != nil {
 			s.Logger.Error("propagatorrpc: upsert asset", "err", err)
 			writeError(w, http.StatusInternalServerError, "asset upsert failed")
 			return

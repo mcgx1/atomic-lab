@@ -56,11 +56,15 @@ func TestGovernorGenotypeAllowList(t *testing.T) {
 	}
 	base := BaselineGenotype()
 	core, _, _ := CandidateGenotype(1, 2)
+	stress, _, _ := CandidateGenotype(4, 2)
 	if err := gov.CheckGenotype(base); err != nil {
 		t.Fatalf("baseline rejected: %v", err)
 	}
 	if err := gov.CheckGenotype(core); err != nil {
 		t.Fatalf("core candidate rejected: %v", err)
+	}
+	if err := gov.CheckGenotype(stress); err != nil {
+		t.Fatalf("stressonly candidate rejected: %v", err)
 	}
 	for name, tc := range map[string]struct {
 		from   Genotype
@@ -73,14 +77,18 @@ func TestGovernorGenotypeAllowList(t *testing.T) {
 		"unknown variant": {base, func(g *Genotype) {
 			g.BaseVariant = "minimal"
 		}, "full,core"},
-		"race tag":         {core, func(g *Genotype) { g.BuildTags = []string{"atomiccore", "race"} }, "dangerous"},
-		"cgo tag":          {base, func(g *Genotype) { g.BuildTags = []string{"cgo"} }, "dangerous"},
-		"unsafe tag":       {base, func(g *Genotype) { g.BuildTags = []string{"unsafe"} }, "dangerous"},
-		"unknown tag":      {core, func(g *Genotype) { g.BuildTags = []string{"atomiccore", "custom"} }, "not allow-listed"},
-		"full core tag":    {base, func(g *Genotype) { g.BuildTags = []string{"atomiccore"} }, "full profile"},
-		"core missing tag": {core, func(g *Genotype) { g.BuildTags = []string{} }, "core profile"},
-		"too many agents":  {core, func(g *Genotype) { g.MaxAgents = 3 }, "per-generation cap"},
-		"zero agents":      {core, func(g *Genotype) { g.MaxAgents = 0 }, "max_agents"},
+		"race tag":               {core, func(g *Genotype) { g.BuildTags = []string{"atomiccore", "race"} }, "dangerous"},
+		"cgo tag":                {base, func(g *Genotype) { g.BuildTags = []string{"cgo"} }, "dangerous"},
+		"unsafe tag":             {base, func(g *Genotype) { g.BuildTags = []string{"unsafe"} }, "dangerous"},
+		"unknown tag":            {core, func(g *Genotype) { g.BuildTags = []string{"atomiccore", "custom"} }, "not allow-listed"},
+		"full core tag":          {base, func(g *Genotype) { g.BuildTags = []string{"atomiccore"} }, "full profile"},
+		"core missing tag":       {core, func(g *Genotype) { g.BuildTags = []string{} }, "core profile"},
+		"too many agents":        {core, func(g *Genotype) { g.MaxAgents = 3 }, "per-generation cap"},
+		"zero agents":            {core, func(g *Genotype) { g.MaxAgents = 0 }, "max_agents"},
+		"stressonly as core tag": {stress, func(g *Genotype) { g.BuildTags = []string{"atomiccore"} }, "stressonly profile"},
+		"atomiccore plus stressonly": {stress, func(g *Genotype) {
+			g.BuildTags = []string{"stressonly", "atomiccore"}
+		}, "stressonly profile"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := tc.from

@@ -614,3 +614,141 @@ var (
 - **目标**：仅作为隔离实验室的可行性研究，明确回答“是否值得继续”，而不是为了能力清单硬塞进产品。
 - **候选与判断门槛**：Linux `execveat`（低成本、可作兼容性改进）优先于 in-process ELF loader（高复杂度、与 Go runtime 强冲突）；Windows 仅选一种做深度 PoC（如反射 DLL 或 callstack/回调类研究），不同时铺开 hollowing/doppelgänging/CLR/Module Stomping。研究必须在独立分支、独立构建 tag、无自动投递、一次性 VM 快照中进行。
 - **验收**：写清威胁模型/检测对照/失败模式/版本兼容；至少在一个受控 VM 上稳定运行并给出完整遥测证据；若不能稳定或无法定义清理/回滚，应停止而不是并入默认。**本阶段不进入 MVP，也不修改默认取证/日志策略。**
+
+---
+
+## 10. 分阶段路线图与“自我变种”MVP
+
+### 10.1 MVP 的精确定义
+
+MVP 名称建议：**受控构建型变种工厂（Controlled Build-Variant Factory）**。它只改变三类“公开、非秘密、可审计”的基因：
+
+1. **身份基因**：`build_nonce` 派生的 `generation`、`version_suffix`、`agent-id prefix`、可选 `build_id`；用于归因与区分制品，不用于加密。
+2. **构建基因**：当前白名单内的 `full/core`、`heartbeat_seconds`、`log_level`；初始只允许 `linux/amd64`、`raw`。后续能否加入打包由单独开关控制。
+3. **包装基因**：是否 `alpk2` 打包；pad/tail 范围；loader stub 的编译期名称（仅从安全字符集派生）。不改变源码、不改机器码、不做运行时自修改。
+
+MVP **不是**：自动生成新漏洞利用、自动变异源码、在线热替换运行中 Agent、用杀软结果自动选择“最免杀”变种、自动擦除日志或自动投递到真实目标。上述均保持关闭或明确禁止。
+
+### 10.2 数据流（设计）
+
+```text
+operator-approved Genotype (internal/evolution)
+        + fresh BuildNonce (128-bit,非秘密)
+        + whitelist/policy (R2)
+                 |
+                 v
+        Builder (sanitized env, pinned toolchain, temp dir)
+                 |
+                 +--> raw: inner ELF --sha256--+
+                 |                              |
+                 +--> optional pack: ALPK2 -----+--> outer SHA256
+                                  |                  |
+                         PackRecord/keyID            v
+                                   +------> BuildManifest (R1, Ed25519)
+                                                       |
+                                                       v
+                                     immutable artifact store (拒绝同 ID 覆盖)
+                                                       |
+                                     detect-bench / VM telemetry (R9)
+                                                       |
+                                     operator review -> C2 artifact_id
+```
+
+### 10.3 Phase 1：MVP（建议 8–12 人日，单人粗估）
+
+| 工作包 | 内容 | 交付物 | 退出条件 |
+|---|---|---|---|
+| M1 Provenance | R1 的 manifest 签名、不可变 artifact、兼容旧 Entry | `internal/buildmanifest`、artifact v3 入口、c2-tool 校验命令 | 逐字段篡改验签失败；同 ID 覆盖被拒绝；manifest 不含秘密 |
+| M2 Builder | R2 的 linux/amd64 白名单 builder；新增 `defaultVersion/defaultAgentIDPrefix` | `internal/evolution/build.go`（或 buildgen）、cmd 子命令、构建日志 | 3 个 genotype × 2 nonce = 6 个产物全部可验证；同输入复现性按实测记录；注入字段越界拒绝 |
+| M3 Pack/Loader | R3 最小集：pad/tail 范围、PackRecord、密钥文件描述符/secret-store、Windows 文档与清理 | pack.Options、packer 参数、loader key 读取、Windows 正常退出清理 | 20 次外层 hash 唯一、解密内层 hash 一致；错误 key/stub/密文被拒；Windows 临时文件生命周期在 VM 中记录 |
+| M4 Recovery | R4 路径 preflight + 单实例锁 + 固定身份参数 | `internal/persist` preflight、agent lock、cmd 参数 | 从 memfd 安装持久化被拒；稳定二进制重启后同 agent ID 重连；双实例并发恰一个存活 |
+| M5 Cleanup | R5 收据、幂等卸载、临时/二进制/ staging 残留清理（不擦日志） | uninstall/lifecycle 任务、receipt schema | 临时 root 与 VM 上卸载后 owned 残留为 0；重复卸载幂等；部分失败可恢复 |
+| M6 Evidence | R6 Report v2 最小集 + R9 静态 detect-bench 接入 | evasion 报告 schema、探针 fixture、detection.json | 6 类环境 fixture 通过；缺失工具显示 skipped 不算通过；产物 hash 与报告绑定 |
+
+**Phase 1 明确不做**：garble、LLVM、自修改、Windows 注入、`ld.so.preload`、WMI、用户活动检测、实际日志擦除自动化。Phase 1 的核心成功标准是“可归因、可验证、可回滚”，不是“绕过检测率”。
+
+### 10.4 Phase 2：受控增强（建议 8–15 人日，按结果裁剪）
+
+- R7：只在显式白名单和一次性 VM 中增加 `systemd timer`、Windows Service；WMI/`ld.so.preload` 作为更后面的高噪声实验，不默认暴露。
+- R8：固定版本 garble 的 `-literals`/seed spike；对功能、性能、反射/错误行为、检测对照形成 go/no-go 报告；不通过则不合并。
+- R9 动态部分：在 Linux VM（auditd/eBPF/进程/内存）与 Windows VM（Sysmon/ETW 视可用性）采集与产物的对应关系；先人工复核，再谈自动评分。
+- R3 后续：`execveat` 备选、`MFD_EXEC`/内核策略兼容矩阵、密钥轮换/key ID、容器与无 systemd 环境的降级路径。
+- 退出条件：每项新能力有 opt-in 开关、可回滚、检测对照记录；任何导致宿主残留/重复实例/秘密泄漏的改动不得进入默认构建。
+
+### 10.5 Stage 3：研究性 loader（不设固定工期，独立分支）
+
+- 仅评估 R10；优先 `execveat` 这类低风险兼容性改进；in-process ELF loader 与 Windows 注入类技术需单独立项，带有明确的检测对抗、稳定性、清理与法律/实验治理评估。
+- 任何原型都不得默认启用、不得自动投递、不得进入 `build-all.ps1` 的默认产物矩阵；若无法稳定/清理/复现，应记录为“不采用”。
+- 结论可能是“成本大于收益，不继续”，这应被视为成功的研究产出。
+
+### 10.6 MVP 验收清单
+
+1. 每个 artifact 同时具有：不可变 ID、构建 manifest、Ed25519 签名、artifact SHA-256、父代/基因信息；篡改任一字节或字段在读取/验证时失败。
+2. 同一 `(source, toolchain, profile, nonce)` 的重复构建 hash 一致（需在目标构建机实测）；仅更换 nonce 时 version/agent prefix 与 hash 不同；任何注入字段通过白名单校验。
+3. 打包 20 次：外层 hash 全部不同，内层解密字节 hash 恒等于源 payload；错误 key、错误 stub、GCM 篡改均失败；Pad/tail/KeyID 写入 PackRecord，而非仅打印。
+4. Linux VM：原生 ELF → packed→memfd、packed→fallback、临时禁用 memfd/受限 seccomp 三种路径均可解释；auditd/eBPF 记录 exec、`/proc` 可观察信息；不以“ps 看不到”作为不可检测证据。
+5. Windows VM（若范围包含）：正常退出后临时 PE 被清理；强杀/异常退出遗留被检测并按受控策略处理；报告不写“无文件”。
+6. 重启恢复：从稳定且 hash 已验签的二进制安装持久化 → VM reboot → 仅一个实例、同一 agent ID、C2 心跳正常；从 memfd/临时路径安装则明确拒绝。
+7. 卸载：仅移除本安装 receipt 拥有的项目、恢复被改文件、删除本工具产物；重复执行幂等；系统日志与审计基线不被默认清除。
+8. Evasion Report v2：fixtures 覆盖裸机/云 VM/容器/被调试/分析工具存在/读取失败；无单一弱探针直接决定 `Suspicious`；`evasion_check` 不改变执行流程。
+9. 检测回归：已知 packed 样本与原始样本有对照结果；capa/YARA 缺失为 skipped；工具版本、规则 hash、产物 hash、环境记录完整。
+10. 默认回归：`gofmt`、`go vet`、相关包 `go test -count=1` 全通过；无默认开启的高风险能力；无 token/key 出现在 manifest、日志或文档。
+
+---
+
+## 11. 限制、风险与非目标
+
+- 本报告是静态阅读与公开资料研究，不替代 VM 实测；尤其是内核/系统调用兼容、Windows 版本差异、EDR 行为、Go 运行时与 memfd 的交互都必须实测。
+- 不承诺“免杀”；任何依赖特定杀软版本的结果都会过时。外层随机化的收益仅限于增加 hash 级区分，不能替代行为/内存/供应链检测。
+- 不将 eviction/anti-forensics 的破坏性动作自动放进变种流水线：日志清理、时间戳修改、ransom/stealer/stress 等继续要求显式后渗透开关与根目录限制；本期不改变默认。
+- 不实现内核 rootkit、eBPF 隐藏、LKM、固件持久化、真实目标投递、真实 C2 访问、商业 AV/EDR 的具体绕过代码。Stage 3 研究也必须停留隔离 lab。
+- 公开仓库引用只证明技术形态与工程先例；不复制其代码，不保证其安全性/许可/当前维护状态。所有链接和日期见下节。
+
+---
+
+## 12. 参考来源
+
+> 访问日期：2027-01-01。ATT&CK 链接为公开技术页；同一技术族只列代表条目，以免重复。源码行号见 §2 各表。
+
+### 12.1 分类、攻击技术与检测策略
+
+- MITRE ATT&CK：[T1027 Obfuscated Files or Information](https://attack.mitre.org/techniques/T1027/)、[T1027.002 Software Packing](https://attack.mitre.org/techniques/T1027/002/)、[T1027.007 Dynamic API Resolution](https://attack.mitre.org/techniques/T1027/007/)、[T1027.013 Encrypted/Encoded File](https://attack.mitre.org/techniques/T1027/013/)、[T1027.014 Polymorphic Code](https://attack.mitre.org/techniques/T1027/014/)。
+- Reflective loading / injection：[T1620 Reflective Code Loading](https://attack.mitre.org/techniques/T1620/)、[T1055 Process Injection](https://attack.mitre.org/techniques/T1055/)、[T1055.001 DLL Injection](https://attack.mitre.org/techniques/T1055/001/)、[T1055.004 APC](https://attack.mitre.org/techniques/T1055/004/)、[T1055.012 Process Hollowing](https://attack.mitre.org/techniques/T1055/012/)、[T1055.013 Process Doppelgänging](https://attack.mitre.org/techniques/T1055/013/)。
+- Anti-analysis：[T1622 Debugger Evasion](https://attack.mitre.org/techniques/T1622/)、[T1106 Native API](https://attack.mitre.org/techniques/T1106/)、[T1497 Virtualization/Sandbox Evasion](https://attack.mitre.org/techniques/T1497/)、[T1497.001 System Checks](https://attack.mitre.org/techniques/T1497/001/)、[T1497.003 Time Based Checks](https://attack.mitre.org/techniques/T1497/003/)。
+- Persistence：[T1547.001 Registry Run Keys / Startup Folder](https://attack.mitre.org/techniques/T1547/001/)、[T1543.003 Windows Service](https://attack.mitre.org/techniques/T1543/003/)、[T1053.005 Scheduled Task](https://attack.mitre.org/techniques/T1053/005/)、[T1546.003 WMI Event Subscription](https://attack.mitre.org/techniques/T1546/003/)、[T1543.002 Systemd Service](https://attack.mitre.org/techniques/T1543/002/)、[T1053.003 Cron](https://attack.mitre.org/techniques/T1053/003/)、[T1546.004 Unix Shell Configuration Modification](https://attack.mitre.org/techniques/T1546/004/)、[T1098.004 SSH Authorized Keys](https://attack.mitre.org/techniques/T1098/004/)、[T1574.006 Dynamic Linker Hijacking](https://attack.mitre.org/techniques/T1574/006/)。
+- 代码签名与信誉：[T1553.002 Code Signing](https://attack.mitre.org/techniques/T1553/002/)；Detect 策略：[T1027.014 DET0324](https://attack.mitre.org/versions/v20/detectionstrategies/DET0324/)（仅作检测思路参考）。
+
+### 12.2 Go、编译器与二进制格式
+
+- Go 官方：[cmd/go](https://pkg.go.dev/cmd/go)、[cmd/link（含 -X 语义）](https://pkg.go.dev/cmd/link)、[debug/buildinfo](https://pkg.go.dev/debug/buildinfo)、[garble](https://pkg.go.dev/mvdan.cc/garble)。
+- LLVM：[LLVM Passes](https://llvm.org/docs/Passes.html)、[Obfuscator-LLVM](https://github.com/obfuscator-llvm/obfuscator)、[Pluto-Obfuscator](https://github.com/bluesadi/Pluto-Obfuscator)、[Hikari](https://github.com/HikariObfuscator/Hikari)。
+- 格式与打包：[UPX](https://github.com/upx/upx)、[LIEF](https://lief.re/)、[Microsoft PE Format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[System V ELF ABI](https://refspecs.linuxfoundation.org/elf/elf.pdf)。
+
+### 12.3 Linux/Windows loader、系统调用与反分析公开研究
+
+- Linux 官方手册：[memfd_create(2)](https://man7.org/linux/man-pages/man2/memfd_create.2.html)、[execveat(2)](https://man7.org/linux/man-pages/man2/execveat.2.html)、[dlopen(3)](https://man7.org/linux/man-pages/man3/dlopen.3.html)、[ptrace(2)](https://man7.org/linux/man-pages/man2/ptrace.2.html)、[proc(5)](https://man7.org/linux/man-pages/man5/proc.5.html)、[Yama LSM](https://www.kernel.org/doc/html/latest/admin-guide/LSM/Yama.html)、[IMA](https://docs.kernel.org/security/ima.html)。
+- 公开 ELF loader/crypter 形态：[memrun](https://github.com/guitmz/memrun)、[hARMless](https://github.com/litemars/hARMless)、[rPack](https://github.com/NeKroFR/rPack)、[bincrypter](https://github.com/hackerschoice/bincrypter)。
+- Windows 注入公开条目：[Early Bird（Cyberbit）](https://www.cyberbit.com/endpoint-security/new-early-bird-code-injection-technique-discovered/)、[transacted_hollowing](https://github.com/hasherezade/transacted_hollowing)、[process_doppelganging](https://github.com/hasherezade/process_doppelganging)、[herpaderping](https://github.com/jxy-s/herpaderping)、[ReflectiveDLLInjection](https://github.com/stephenfewer/ReflectiveDLLInjection)。
+- Anti-analysis 公开工具/研究：[al-khaser](https://github.com/LordNoteworthy/al-khaser)、[Pafish](https://github.com/a0rtega/pafish)、[HellsGate](https://github.com/am0nsec/HellsGate)、[Ekko](https://github.com/Cracked5pider/Ekko)、[Hunt-Sleeping-Beacons](https://github.com/thefLink/Hunt-Sleeping-Beacons)。
+
+### 12.4 持久化、遥测与检测工程
+
+- Linux/Windows 官方：[cron(8)](https://man7.org/linux/man-pages/man8/cron.8.html)、[systemd.service(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)、[ld.so(8)](https://man7.org/linux/man-pages/man8/ld.so.8.html)、[sshd_config(5)](https://man7.org/linux/man-pages/man5/sshd_config.5.html)、[Bash Startup Files](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html)、[Run/RunOnce registry](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)、[schtasks](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/schtasks)。
+- 检测框架/项目：[PANIX](https://github.com/Aegrah/PANIX)、[Elastic Security Labs: Linux Persistence](https://security-labs.elastic.co/security-labs/the-grand-finale-on-linux-persistence)、[YARA 文档](https://yara.readthedocs.io/en/latest/)、[capa](https://github.com/mandiant/capa)、[capa-rules](https://github.com/mandiant/capa-rules)、[Sysmon](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon)、[Autoruns](https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns)、[Falco](https://falco.org/)、[Tetragon](https://tetragon.io/)、[AMSI](https://learn.microsoft.com/en-us/windows/win32/amsi/antimalware-scan-interface-portal)、[ETW](https://learn.microsoft.com/en-us/windows/win32/etw/about-event-tracing)、[auditd(8)](https://man7.org/linux/man-pages/man8/auditd.8.html)。
+
+### 12.5 本仓库直接依据
+
+- `research/RESEARCH-EVOLUTION.md`、`ANALYSIS.md`、`README.md`、`CHANGELOG.md`、`docs/research/GITHUB-LOADER-EVASION.md`。
+- 代码：`internal/pack/pack.go`、`cmd/packer/main.go`、`cmd/loader/*`、`internal/evasion/*`、`internal/agent/postexploit.go`、`internal/persist/*`、`internal/artifacts/artifacts.go`、`internal/agent/update.go`、`internal/evolution/*`、`cmd/agent/main.go`、`internal/agent/agent.go`、`scripts/build-all.ps1`、`scripts/build-bootstrapped-agent.ps1`、`scripts/detect-bench.ps1`。
+
+---
+
+## 13. 最终结论（Top 5）
+
+1. **现有“变种”主要是包装层随机性与手工 ldflags/profile 差异，不是多态引擎。** 随机 salt/nonce/pad/tail 与外层 hash 唯一性有工程价值，但不能作为免杀或语义多样性的证据；真正可复现的变种首先需要签名的构建 provenance。
+2. **最快的自我变种 MVP 是“构建型变种工厂”：genotype + build_nonce → 每代不同但可归因的身份/profile → 签 manifest → 不可变 artifact → 检测回归。** 不碰源码改写、不碰运行时自修改、不自动按 AV 结果进化；当前 `internal/evolution` 的 dry-run 原型是良好起点，但尚无实际 builder。
+3. **Linux memfd loader 是本项目最成熟、最值得保留的高级加载能力；Windows 仍是临时文件落盘。** 前者要正确记录 `/proc`/audit/eBPF 可观测面与内核兼容性，后者必须如实标注并在生命周期/清理上补齐，不能称“无文件”。
+4. **持久化的下一优先级不是增加更多手法，而是修复可靠性与单实例：** memfd/临时路径不能作为持久化的 `os.Executable()`；当前无跨进程锁、无收据化卸载、无重启后端到端验证。先做路径 preflight、flock/命名互斥量、固定身份、receipt 和幂等清理。
+5. **检测应转向行为、内存/调用链、基线与 provenance；** 外层哈希随机化会继续让纯哈希查杀贬值，但加密/内存技术仍留下映射、进程、文件生命周期与持久化痕迹。蓝队与实验设计都应把“可观测性清单”和“误报矩阵”作为一等产物，而不是把“免杀成功率”当唯一指标。
+
+> 文档结束。本文未包含任何实验室凭据、密钥、token；所有建议仅为隔离实验室的研究与防御评估，不表示已在真实环境验证。

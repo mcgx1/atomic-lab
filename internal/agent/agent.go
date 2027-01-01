@@ -337,12 +337,10 @@ func (a *Agent) runSession(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	caps := []string{"noop", "ping", "telemetry", "local_privesc_check", "local_privesc_run", "update", "task_lease_v1"}
-	if a.cfg.EnablePostExploit {
-		caps = append(caps, "persist_install", "persist_uninstall", "persist_status",
-			"evasion_check", "evasion_clean", "evasion_timestomp", "evasion_masquerade",
-			"harvest_credentials", "ransom_encrypt", "ransom_decrypt",
-			"keylog_start", "keylog_stop", "keylog_dump", "attack")
-	}
+	// Build variants advertise only the optional task families they compile in
+	// (full: all post-exploit families when enabled; atomiccore: none;
+	// stressonly: attack only).
+	caps = append(caps, postExploitCapabilities(a.cfg.EnablePostExploit)...)
 	hello := protocol.Hello{
 		Versions: []uint8{protocol.Version}, AgentID: a.cfg.AgentID, EnrollID: a.cfg.EnrollID,
 		Arch: a.cfg.Arch, OS: a.cfg.OS, Kernel: a.cfg.Kernel, AgentVersion: a.cfg.Version,

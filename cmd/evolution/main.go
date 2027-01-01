@@ -28,7 +28,7 @@ const (
 )
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "evolution - dry-run genotype planning prototype")
+	fmt.Fprintln(w, "evolution - genotype planning prototype with explicit local build factory")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "usage: evolution <command> [flags]")
 	fmt.Fprintln(w, "")
@@ -36,13 +36,16 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, "  init      create the baseline and first planned generation metadata")
 	fmt.Fprintln(w, "  status    show persisted local state and per-generation evidence counts")
 	fmt.Fprintln(w, "  observe   append an observation JSON (--input FILE or - for stdin)")
-	fmt.Fprintln(w, "  tick      plan at most one candidate and select a generation (dry-run only)")
+	fmt.Fprintln(w, "  tick      plan/select one candidate; dry-run by default, compile selected with --build")
+	fmt.Fprintln(w, "  build     REAL local compile of a selected or explicitly requested variant; never deploys")
 	fmt.Fprintln(w, "  rollback  retire experimental generations, return active pointer to baseline, halt")
 	fmt.Fprintln(w, "  halt      latch the controller halt flag")
 	fmt.Fprintln(w, "  resume    clear the halt latch; rolled-back generations remain ineligible")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "common flags: --root DIR (default \"evolution\"); tick/status/init/observe also accept --config FILE")
-	fmt.Fprintln(w, "tick flags: --seed INT (default current UnixNano), --c2 (read-only metrics/agents GETs)")
+	fmt.Fprintln(w, "common flags: --root DIR (default \"evolution\"); most commands accept --config FILE")
+	fmt.Fprintln(w, "tick flags: --seed INT (default current UnixNano), --c2 (read-only metrics/agents GETs), --build (also compile selected candidate)")
+	fmt.Fprintln(w, "build flags: --generation auto|ID, --variant full|core|stressonly (explicit variant with auto), --seed INT")
+	fmt.Fprintln(w, "build is offline and local; it does not start agents or contact C2. Default tick remains dry-run.")
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -289,6 +292,7 @@ func cmdTick(args []string, stdout, stderr io.Writer) int {
 	fs.String("config", "", "config JSON (default ROOT/config.json when present)")
 	seed := fs.Int64("seed", 0, "deterministic selector seed (default current UnixNano)")
 	withC2 := fs.Bool("c2", false, "read C2 /api/v1/metrics and /api/v1/agents (GET only)")
+	doBuild := fs.Bool("build", false, "after selection, really compile the selected non-baseline candidate once")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -312,13 +316,119 @@ func cmdTick(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	timeout := commandTimeout
+	if *doBuild {
+		timeout = time.Duration(cfg.Build.TimeoutSeconds+5) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	plan, err := eng.Tick(ctx, evolution.TickOptions{Seed: *seed, FetchC2: *withC2})
+	if !*doBuild {
+		plan, err := eng.Tick(ctx, evolution.TickOptions{Seed: *seed, FetchC2: *withC2})
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if err := writeJSON(stdout, plan); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	plan, outcome, err := eng.TickAndBuild(ctx, evolution.TickOptions{Seed: *seed, FetchC2: *withC2})
+	if err != nil {
+		if plan.Schema != "" {
+			_ = writeJSON(stdout, plan)
+		}
+		return fail(stderr, err)
+	}
+	if outcome == nil {
+		if err := writeJSON(stdout, plan); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	if err := writeJSON(stdout, struct {
+		Plan  evolution.TickPlan     `json:"plan"`
+		Build evolution.BuildOutcome `json:"build"`
+	}{Plan: plan, Build: *outcome}); err != nil {
+		return fail(stderr, err)
+	}
+	return 0
+}
+
+func cmdBuild(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	root := fs.String("root", defaultRoot, "evolution state directory")
+	fs.String("config", "", "config JSON (default ROOT/config.json when present)")
+	generation := fs.String("generation", "auto", "auto or an existing planned/built generation id")
+	variant := fs.String("variant", "", "with --generation auto: explicitly materialize full, core or stressonly")
+	seed := fs.Int64("seed", 0, "selector seed when --generation auto is used without --variant")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		return fail(stderr, errors.New("build: unexpected positional arguments"))
+	}
+	gen := strings.TrimSpace(*generation)
+	v := strings.TrimSpace(*variant)
+	if gen == "" {
+		return fail(stderr, errors.New("build: --generation must be auto or an explicit generation id"))
+	}
+	if gen != "auto" && v != "" {
+		return fail(stderr, errors.New("build: --variant is only valid with --generation auto"))
+	}
+	cfg, _, err := resolveConfig(fs, *root)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if err := writeJSON(stdout, plan); err != nil {
+	eng, err := engineFor(*root, cfg)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.Build.TimeoutSeconds+5)*time.Second)
+	defer cancel()
+	if gen == "auto" && v != "" {
+		outcome, err := eng.BuildVariant(ctx, v)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if err := writeJSON(stdout, outcome); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	if gen != "auto" {
+		outcome, err := eng.BuildGeneration(ctx, gen)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if err := writeJSON(stdout, outcome); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	seedSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "seed" {
+			seedSet = true
+		}
+	})
+	if !seedSet {
+		*seed = time.Now().UnixNano()
+	}
+	plan, outcome, err := eng.TickAndBuild(ctx, evolution.TickOptions{Seed: *seed, FetchC2: false})
+	if err != nil {
+		if plan.Schema != "" {
+			_ = writeJSON(stdout, plan)
+		}
+		return fail(stderr, err)
+	}
+	if outcome == nil {
+		if err := writeJSON(stdout, plan); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	if err := writeJSON(stdout, outcome); err != nil {
 		return fail(stderr, err)
 	}
 	return 0
@@ -378,6 +488,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdObserve(args[1:], stdout, stderr)
 	case "tick":
 		return cmdTick(args[1:], stdout, stderr)
+	case "build":
+		return cmdBuild(args[1:], stdout, stderr)
 	case "rollback", "halt", "resume":
 		return cmdControl(args[0], args[1:], stdout, stderr)
 	default:

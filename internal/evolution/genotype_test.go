@@ -41,6 +41,10 @@ func TestBaselineAndCandidateGenotypes(t *testing.T) {
 			if !reflect.DeepEqual(gt.BuildTags, []string{TagAtomicCore}) {
 				t.Fatalf("core candidate tags = %v", gt.BuildTags)
 			}
+		case VariantStressOnly:
+			if !reflect.DeepEqual(gt.BuildTags, []string{TagStressOnly}) {
+				t.Fatalf("stressonly candidate tags = %v", gt.BuildTags)
+			}
 		default:
 			t.Fatalf("unexpected variant %q", gt.BaseVariant)
 		}
@@ -48,6 +52,7 @@ func TestBaselineAndCandidateGenotypes(t *testing.T) {
 	first, _, _ := CandidateGenotype(1, 2)
 	second, _, _ := CandidateGenotype(2, 2)
 	third, _, _ := CandidateGenotype(3, 2)
+	fourth, _, _ := CandidateGenotype(4, 2)
 	if first.BaseVariant != "core" || first.BuildTags[0] != "atomiccore" {
 		t.Fatalf("ordinal 1 should be the profile mutation: %+v", first)
 	}
@@ -56,6 +61,9 @@ func TestBaselineAndCandidateGenotypes(t *testing.T) {
 	}
 	if third.BaseVariant != "full" || third.HeartbeatSeconds != 30 || third.LogLevel != "warn" {
 		t.Fatalf("ordinal 3 should vary only log level: %+v", third)
+	}
+	if fourth.BaseVariant != VariantStressOnly || fourth.BuildTags[0] != TagStressOnly || fourth.BuildTag != "" {
+		t.Fatalf("ordinal 4 should be the planned stressonly profile: %+v", fourth)
 	}
 	if _, _, err := CandidateGenotype(0, 2); err == nil {
 		t.Fatal("ordinal 0 must not be generated as a candidate")
@@ -70,6 +78,7 @@ func TestGenotypeRejectsOutOfPolicyValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stress, _, _ := CandidateGenotype(4, 2)
 	base := BaselineGenotype()
 	for name, tc := range map[string]struct {
 		from   Genotype
@@ -105,6 +114,13 @@ func TestGenotypeRejectsOutOfPolicyValues(t *testing.T) {
 		"password named ref":      {base, func(g *Genotype) { g.EnrollmentRef = "secret-store://atomic-lab/enrollment/password" }},
 		"bearer named ref":        {base, func(g *Genotype) { g.EnrollmentRef = "secret-store://atomic-lab/enrollment/bearer" }},
 		"zero max agents":         {base, func(g *Genotype) { g.MaxAgents = 0 }},
+		"stressonly without tag":  {stress, func(g *Genotype) { g.BuildTags = []string{} }},
+		"stressonly wrong tag":    {stress, func(g *Genotype) { g.BuildTags = []string{"atomiccore"} }},
+		"full stressonly tag":     {base, func(g *Genotype) { g.BuildTags = []string{"stressonly"} }},
+		"core stressonly tag":     {core, func(g *Genotype) { g.BuildTags = []string{"stressonly"} }},
+		"uppercase build tag":     {base, func(g *Genotype) { g.BuildTag = "Evo-Build" }},
+		"spaced build tag":        {base, func(g *Genotype) { g.BuildTag = "evo build -X" }},
+		"overlong build tag":      {base, func(g *Genotype) { g.BuildTag = strings.Repeat("a", 65) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := tc.from

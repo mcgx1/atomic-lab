@@ -34,6 +34,9 @@ type Engine struct {
 	governor Governor
 	selector *Selector
 	now      func() time.Time
+	// goRunner is an internal test injection point. Production leaves it nil
+	// and executes the real offline Go toolchain through executeGoBuild.
+	goRunner func(context.Context, goBuildSpec) error
 }
 
 func NewEngine(root string, cfg Config) (*Engine, error) {
@@ -218,6 +221,9 @@ func (e *Engine) LoadVerifiedState() (*State, error) {
 	if err := e.verifyStateManifests(s); err != nil {
 		return nil, err
 	}
+	if err := e.verifyBuildRecords(s); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -337,7 +343,7 @@ func (e *Engine) buildArms(s *State) ([]Arm, error) {
 			}
 			arm.Enabled = true
 			baselineOK = true
-		case StatusPlanned:
+		case StatusPlanned, StatusBuilt:
 			arm.Enabled = e.governor.CheckGenotype(gt) == nil
 		case StatusRolledBack, StatusRetired:
 			arm.Enabled = false
@@ -632,7 +638,7 @@ func (e *Engine) Rollback(reason string) (ControlResult, error) {
 		if rec.Status == StatusBaseline {
 			continue
 		}
-		if rec.Status == StatusPlanned || rec.Status == StatusRetired {
+		if rec.Status == StatusPlanned || rec.Status == StatusBuilt || rec.Status == StatusRetired {
 			rec.Status = StatusRolledBack
 			rolled = append(rolled, rec.Genotype.GenerationID)
 		}

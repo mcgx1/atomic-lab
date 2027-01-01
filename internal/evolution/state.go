@@ -17,6 +17,7 @@ const (
 
 	StatusBaseline   = "baseline"
 	StatusPlanned    = "planned"
+	StatusBuilt      = "built"
 	StatusRolledBack = "rolled_back"
 	StatusRetired    = "retired"
 
@@ -29,12 +30,13 @@ var ErrNotInitialized = errors.New("evolution: state is not initialized")
 // immutable content-addressed description; the record points at it and
 // tracks only lifecycle status. No binary is built in this MVP.
 type GenerationRecord struct {
-	Genotype       Genotype `json:"genotype"`
-	Status         string   `json:"status"`
-	Mutation       string   `json:"mutation"`
-	ManifestPath   string   `json:"manifest_path"`
-	ManifestSHA256 string   `json:"manifest_sha256"`
-	CreatedAt      string   `json:"created_at"`
+	Genotype       Genotype     `json:"genotype"`
+	Status         string       `json:"status"`
+	Mutation       string       `json:"mutation"`
+	ManifestPath   string       `json:"manifest_path"`
+	ManifestSHA256 string       `json:"manifest_sha256"`
+	CreatedAt      string       `json:"created_at"`
+	Build          *BuildRecord `json:"build,omitempty"`
 }
 
 // ObservationRecord is an operator-supplied aggregate. Counts must be
@@ -226,7 +228,7 @@ func ValidateState(s *State) error {
 				return errors.New("state: baseline genotype has been altered")
 			}
 			baselineCount++
-		case StatusPlanned, StatusRolledBack, StatusRetired:
+		case StatusPlanned, StatusBuilt, StatusRolledBack, StatusRetired:
 			if gt.Ordinal == 0 {
 				return errors.New("state: baseline must have status baseline")
 			}
@@ -248,6 +250,17 @@ func ValidateState(s *State) error {
 		}
 		if len(rec.ManifestSHA256) != 64 {
 			return fmt.Errorf("state: generation %q has invalid manifest_sha256", gt.GenerationID)
+		}
+		if rec.Status == StatusBuilt && rec.Build == nil {
+			return fmt.Errorf("state: built generation %q is missing its build record", gt.GenerationID)
+		}
+		if rec.Build != nil {
+			if rec.Status == StatusPlanned || rec.Status == StatusBaseline {
+				return fmt.Errorf("state: generation %q has a build record while status is %s", gt.GenerationID, rec.Status)
+			}
+			if err := validateBuildRecord(gt, rec.Build); err != nil {
+				return fmt.Errorf("state: generation %q: %w", gt.GenerationID, err)
+			}
 		}
 	}
 	if baselineCount != 1 {

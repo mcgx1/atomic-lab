@@ -20,19 +20,27 @@ const (
 
 	VariantFull = "full"
 	VariantCore = "core"
+	// VariantStressOnly compiles only the attack/stress surface
+	// (-tags stressonly); it is still a raw Linux amd64 agent build.
+	VariantStressOnly = "stressonly"
 
 	TargetLinux = "linux"
 	TargetAMD64 = "amd64"
 	PackageRaw  = "raw"
 
 	TagAtomicCore = "atomiccore"
+	TagStressOnly = "stressonly"
 )
 
 var (
-	generationIDPattern = regexp.MustCompile(`^evo-g([0-9]{4,6})$`)
+	// Planned generations use evo-gNNNN. Genotypes materialized by the real
+	// build factory use evo-build-gNNNN so their provenance is visible in the
+	// generation id, version and artifact directory.
+	generationIDPattern = regexp.MustCompile(`^(evo-g|evo-build-g)([0-9]{4,6})$`)
 	agentPrefixPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}-$`)
 	versionSuffixRegexp = regexp.MustCompile(`^-[a-z0-9][a-z0-9.-]{2,47}$`)
 	enrollmentRefRegexp = regexp.MustCompile(`^secret-store://[a-z0-9][a-z0-9.-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)+$`)
+	buildTagPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
 )
 
 var allowedHeartbeats = map[int]struct{}{
@@ -70,6 +78,10 @@ type Genotype struct {
 	VersionSuffix      string   `json:"version_suffix"`
 	EnrollmentRef      string   `json:"enrollment_ref"`
 	MaxAgents          int      `json:"max_agents"`
+	// BuildTag is an optional non-functional marker injected into real
+	// builds. It is empty for dry-run planned genotypes and omitted from
+	// their canonical JSON, preserving the original v1 digest format.
+	BuildTag string `json:"build_tag,omitempty"`
 }
 
 // Normalize returns a copy with an explicit empty build-tag slice so the
@@ -88,7 +100,7 @@ func generationOrdinal(id string) (int, bool) {
 	if m == nil {
 		return 0, false
 	}
-	n, err := strconv.Atoi(m[1])
+	n, err := strconv.Atoi(m[2])
 	if err != nil {
 		return 0, false
 	}
@@ -127,11 +139,15 @@ func (g Genotype) Validate() error {
 		if len(g.BuildTags) != 1 || g.BuildTags[0] != TagAtomicCore {
 			return errors.New(`genotype: core profile requires exactly the derived tag "atomiccore"`)
 		}
+	case VariantStressOnly:
+		if len(g.BuildTags) != 1 || g.BuildTags[0] != TagStressOnly {
+			return errors.New(`genotype: stressonly profile requires exactly the derived tag "stressonly"`)
+		}
 	default:
-		return fmt.Errorf("genotype: base_variant %q is not in {full,core}", g.BaseVariant)
+		return fmt.Errorf("genotype: base_variant %q is not in {full,core,stressonly}", g.BaseVariant)
 	}
 	for _, tag := range g.BuildTags {
-		if _, bad := forbiddenBuildTags[tag]; bad || tag != TagAtomicCore {
+		if _, bad := forbiddenBuildTags[tag]; bad || (tag != TagAtomicCore && tag != TagStressOnly) {
 			return fmt.Errorf("genotype: build tag %q is forbidden", tag)
 		}
 	}
@@ -168,7 +184,19 @@ func (g Genotype) Validate() error {
 	if g.MaxAgents < 1 {
 		return errors.New("genotype: max_agents must be positive")
 	}
+	if g.BuildTag != "" && !buildTagPattern.MatchString(g.BuildTag) {
+		return errors.New("genotype: build_tag must be a safe lowercase non-functional marker")
+	}
 	return nil
+}
+
+// EffectiveBuildTag returns the value injected as main.buildTag. Planned
+// genotypes without a random marker fall back to their unique generation id.
+func (g Genotype) EffectiveBuildTag() string {
+	if g.BuildTag != "" {
+		return g.BuildTag
+	}
+	return g.GenerationID
 }
 
 func stringsLowerASCII(s string) string {
@@ -262,6 +290,7 @@ var candidateMutations = []mutationTemplate{
 	{variant: VariantCore, heartbeat: 30, logLevel: "info", change: "base_variant full -> core (build_tags: [] -> [atomiccore])"},
 	{variant: VariantFull, heartbeat: 60, logLevel: "info", change: "heartbeat_seconds 30 -> 60"},
 	{variant: VariantFull, heartbeat: 30, logLevel: "warn", change: "log_level info -> warn"},
+	{variant: VariantStressOnly, heartbeat: 30, logLevel: "info", change: "base_variant full -> stressonly (build_tags: [] -> [stressonly])"},
 }
 
 // CandidateGenotype deterministically produces the experimental genotype for
@@ -277,8 +306,11 @@ func CandidateGenotype(ordinal, maxAgents int) (Genotype, string, error) {
 	t := candidateMutations[(ordinal-1)%len(candidateMutations)]
 	id := fmt.Sprintf("evo-g%04d", ordinal)
 	tags := make([]string, 0, 1)
-	if t.variant == VariantCore {
+	switch t.variant {
+	case VariantCore:
 		tags = append(tags, TagAtomicCore)
+	case VariantStressOnly:
+		tags = append(tags, TagStressOnly)
 	}
 	g := Genotype{
 		Schema:             GenotypeSchema,
@@ -301,4 +333,58 @@ func CandidateGenotype(ordinal, maxAgents int) (Genotype, string, error) {
 		return Genotype{}, "", err
 	}
 	return g, t.change, nil
+}
+
+// BuildGenotype materializes a new generation for the real local build
+// factory. Unlike CandidateGenotype (dry-run planning identities evo-gNNNN),
+// build generations are named evo-build-gNNNN and carry an audited,
+// non-functional build tag. variant is an explicit operator choice among the
+// three approved build profiles; all other genes stay at the audited defaults.
+func BuildGenotype(ordinal int, variant string, maxAgents int, nonce string) (Genotype, string, error) {
+	if ordinal < 1 {
+		return Genotype{}, "", errors.New("genotype: build ordinal must be >= 1")
+	}
+	if maxAgents < 1 {
+		return Genotype{}, "", errors.New("genotype: maxAgents must be positive")
+	}
+	if nonce != "" && !buildTagPattern.MatchString(nonce) {
+		return Genotype{}, "", errors.New("genotype: nonce is not a safe build marker")
+	}
+	id := fmt.Sprintf("evo-build-g%04d", ordinal)
+	tags := make([]string, 0, 1)
+	switch variant {
+	case VariantFull:
+	case VariantCore:
+		tags = append(tags, TagAtomicCore)
+	case VariantStressOnly:
+		tags = append(tags, TagStressOnly)
+	default:
+		return Genotype{}, "", fmt.Errorf("genotype: build variant %q is not in {full,core,stressonly}", variant)
+	}
+	buildTag := nonce
+	if buildTag == "" {
+		buildTag = id
+	}
+	g := Genotype{
+		Schema:             GenotypeSchema,
+		GenerationID:       id,
+		Ordinal:            ordinal,
+		ParentGenerationID: "evo-g0000",
+		BaseVariant:        variant,
+		GOOS:               TargetLinux,
+		GOARCH:             TargetAMD64,
+		Packaging:          PackageRaw,
+		BuildTags:          tags,
+		HeartbeatSeconds:   30,
+		LogLevel:           "info",
+		AgentIDPrefix:      id + "-" + variant + "-",
+		VersionSuffix:      "-" + id + "-" + variant,
+		EnrollmentRef:      "secret-store://atomic-lab/enrollment/" + id,
+		MaxAgents:          maxAgents,
+		BuildTag:           buildTag,
+	}
+	if err := g.Validate(); err != nil {
+		return Genotype{}, "", err
+	}
+	return g, "build variant=" + variant + " (single-gene profile selection; unique non-functional build marker)", nil
 }

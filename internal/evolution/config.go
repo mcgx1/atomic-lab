@@ -19,6 +19,7 @@ type Config struct {
 	Policy   Policy         `json:"policy"`
 	Selector SelectorConfig `json:"selector"`
 	C2       C2Config       `json:"c2"`
+	Build    BuildConfig    `json:"build"`
 }
 
 func DefaultConfig() Config {
@@ -27,6 +28,7 @@ func DefaultConfig() Config {
 		Policy:   DefaultPolicy(),
 		Selector: DefaultSelectorConfig(),
 		C2:       DefaultC2Config(),
+		Build:    DefaultBuildConfig(),
 	}
 }
 
@@ -41,6 +43,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.C2.Validate(); err != nil {
+		return err
+	}
+	if err := c.Build.Validate(); err != nil {
 		return err
 	}
 	return nil
