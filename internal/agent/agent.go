@@ -76,6 +76,16 @@ type Config struct {
 	// (ransom_encrypt/decrypt, evasion_clean, evasion_timestomp) to the given
 	// directory trees after symlink resolution. Empty means [os.TempDir()].
 	PostExploitRoots []string
+	// SelfHealActive reports that this process is the child of the local
+	// self-heal guardian (or is itself running with -selfheal). While true the
+	// agent refuses remote tasks that would disable supervision or delete the
+	// self-heal artifacts (persist_uninstall, evasion_clean of those paths):
+	// only the local CLI "-uninstall" can remove self-heal.
+	SelfHealActive bool
+	// SelfHealName / SelfHealRoot identify the self-heal artifacts protected
+	// by SelfHealActive (Root is empty on a real host, a test prefix otherwise).
+	SelfHealName string
+	SelfHealRoot string
 }
 
 // Agent is one bot process.
