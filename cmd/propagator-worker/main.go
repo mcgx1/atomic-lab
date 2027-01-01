@@ -485,7 +485,7 @@ func effectiveHeartbeat(leaseUntil int64, configured time.Duration) time.Duratio
 
 func deliverySupportedKind(kind string) bool {
 	switch kind {
-	case "ssh", "telnet", "shellshock-http", "apache-cgi-http", "struts2-ognl-http", "drupalgeddon2-http", "docker-exec", "conn-shell", "redis-lua-rce", "webmin-cve-2019-15107", "vsftpd-backdoor", "mvpower-jaws-http", "tbk-dvr-http":
+	case "ssh", "telnet", "shellshock-http", "apache-cgi-http", "struts2-ognl-http", "drupalgeddon2-http", "docker-exec", "conn-shell", "redis-lua-rce", "webmin-cve-2019-15107", "vsftpd-backdoor", "mvpower-jaws-http", "tbk-dvr-http", "gpon-diag-http":
 		return true
 	default:
 		return false
