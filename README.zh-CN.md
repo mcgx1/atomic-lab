@@ -29,6 +29,46 @@
 
 ---
 
+## 🖥️ Web 控制台（C2 Operations Center）
+
+Atomic-Lab 现在自带一个自托管的 **Web 运营控制台**，源码在 [`dashboard/`](dashboard/)。它完全用 Node.js 内置模块 + 原生 HTML/CSS/JS 写成（不需要 `npm install`，不依赖外部 CDN），只监听 `127.0.0.1:3088`。面板后端负责访问本地 C2 HTTPS API，Bearer Token 只在本机服务端从实验室凭据文件读取，不会暴露给浏览器。
+
+![Atomic-Lab Web 控制台 — 总览](assets/c2-console/c2-console-zh-overview.png)
+
+| 攻击 / 压测 | 受控节点 + GeoIP 国家列 |
+|---|---|
+| ![攻击与压测面板](assets/c2-console/c2-console-zh-attack.png) | ![节点列表与国家列](assets/c2-console/c2-console-zh-agents.png) |
+
+![传播作业](assets/c2-console/c2-console-ru-propagation.png)
+
+### 界面能干什么
+
+- **总览 Overview** — 顶部全局健康态势条（C2 / Worker / 在线 Agent / 失败任务），实时活动日志流（把 C2 JSON 日志翻译成中文事件），最近任务表；3 秒轮询，断线时保留上次数据并显示 `RECONNECTING/DEGRADED`。
+- **受控节点 Agents** — 显示每个节点的 OS/架构、版本、源 IP、最后心跳；每行带 **Ping / Telemetry / Info** 快捷按钮；新增**实时国家/地区列**：国旗 + 本地化国家名 + 地区/城市/ISP（公网 IP 走缓存 GeoIP，内网/回环地址如实标为 `🏠 本地 / 内网` 或 `🖥 内网 / LAN`）。
+- **攻击 Attack（压测）** — 在页面上直接下发 Agent 内置 `internal/stress` 引擎的压测任务，**22 个向量**：HTTP/1.1（cache-buster、Slowloris、RUDY、chunked 慢 POST、Slow Read）、**HTTP/2**（`http2`、Rapid Reset、CONTINUATION、SETTINGS、PING、空 DATA）、TLS 握手洪泛、TCP/UDP/SYN/ACK、DNS water torture（固定后缀 + EDNS0），以及 TeamSpeak / RakNet / OpenVPN / Valve A2S 等协议专用 UDP 向量。强制 fail-closed `allowed_cidrs` 范围校验，并发/时长/请求数/限速全套护栏，按向量动态显示选项并做前端校验。
+- **传播 Propagation** — 在面板里一键**启动/停止 mTLS Worker**；创建 `credential` / `exploit` / `auto` 作业（名称、CIDR/targets、端口、协议、插件 IDs、check-only 开关）；实时查看 Worker 日志尾部、作业卡片和 delivered 统计。
+- **任务控制台 Console** — 选在线 Agent、选任务类型（`ping`、`telemetry`、`local_privesc_check`、`persist_status`、`evasion_check`、`harvest_credentials`、自定义…）或粘贴原始 JSON payload，右侧直接显示 C2 返回和 task id。
+- **任务账本 Tasks** — 全部 / 成功 / 进行中 / 失败取消 筛选；点任意行弹出完整 payload/result JSON。
+- **6 种语言** — 简体中文（默认）、English、日本語、한국어、Русский、Español。右上角地球图标切换，选择保存在 `localStorage`，也可用 `?lang=en`。
+- **Ctrl/Cmd + K 命令面板** — 搜索并跳转任意页面、刷新数据、搜索 Agents / Tasks。
+- **健康优先** — 轮询失败不会清空页面或误报离线，保留上次快照并显示 `DEGRADED` / `RECONNECTING`。
+
+### 启动方式
+
+要求：Node.js 18+，以及一个已启动的 C2 和本地实验凭据 `lab-credentials.txt`（见 [`docs/LAB-VM.md`](docs/LAB-VM.md)）。
+
+```powershell
+# 在仓库根目录执行
+node dashboard\server.mjs
+# 浏览器打开 http://127.0.0.1:3088/
+```
+
+Windows 下也可以直接双击 [`dashboard/start-dashboard.cmd`](dashboard/start-dashboard.cmd)：它会自动在后台启动隐藏的本地服务并用 Edge 打开正确的 HTTP 地址。可选端口覆盖：设置环境变量 `C2_UI_PORT`。**不要直接用 `file://` 打开 `index.html`**，API 由本地 Node 后端提供。
+
+> 运行时凭据、浏览器配置、GeoIP 缓存、日志和证据文件都已被 `.gitignore` 排除；只有控制台源码和 README 截图会提交到仓库。
+
+---
+
 ## 💸 为什么是"免费"？
 
 因为工具不该有付费墙。

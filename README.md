@@ -29,6 +29,46 @@ No license key · No subscription · No "pro edition" upsell · Source + 35 preb
 
 ---
 
+## 🖥️ Web C2 Console
+
+Atomic-Lab now ships with a self-hosted **Web Operations Console** in [`dashboard/`](dashboard/). It is built with Node.js built-ins + vanilla HTML/CSS/JS (no npm install, no external CDN) and binds to `127.0.0.1:3088` only. The panel backend talks to the local C2 HTTPS API and reads the bearer token from the local lab credentials file on the server side — the token is never exposed to the browser.
+
+![Atomic-Lab Web Console — Overview](assets/c2-console/c2-console-en-overview.png)
+
+| Attack & Stress | Agents + GeoIP |
+|---|---|
+| ![Attack and stress panel](assets/c2-console/c2-console-en-attack.png) | ![Agents and country column](assets/c2-console/c2-console-en-agents.png) |
+
+![Propagation jobs](assets/c2-console/c2-console-en-propagation.png)
+
+### What the console gives you
+
+- **Overview** — global health strip (C2 / Worker / online Agents / failed tasks), live activity stream translated from C2 JSON logs, recent task ledger, 3-second polling with reconnecting/stale state preservation.
+- **Agents** — per-node OS/arch/version, source IP, last heartbeat, quick **Ping / Telemetry / Info** buttons, and a realtime **country / region column** with flag, localized country name, region/city/ISP (public IPs via cached GeoIP lookup, private/loopback shown honestly as local/LAN).
+- **Attack & Stress** — point-and-click dispatch for the built-in `internal/stress` engine: **22 vectors** covering HTTP/1.1 (cache-buster, Slowloris, RUDY, chunked slow POST, Slow Read), **HTTP/2** (`http2`, Rapid Reset, CONTINUATION, SETTINGS, PING, empty DATA), TLS handshake flood, TCP/UDP/SYN/ACK, DNS water-torture with suffix + EDNS0, and protocol-specific UDP vectors (TeamSpeak, RakNet, OpenVPN, Valve A2S). Strict fail-closed `allowed_cidrs` scope, concurrency/duration/request/rate guards, per-vector dynamic options and client-side validation.
+- **Propagation** — start/stop the mTLS `propagator-worker` from the panel, create `credential` / `exploit` / `auto` jobs (name, CIDR/targets, ports, protocol, plugins, check-only mode), watch the worker log tail and job cards with delivered counters.
+- **Task Console** — choose an online Agent, pick a task type (`ping`, `telemetry`, `local_privesc_check`, `persist_status`, `evasion_check`, `harvest_credentials`, custom…) or paste raw JSON payload; response and task ID shown inline.
+- **Task ledger** — filter by succeeded / active / failed or cancelled, click any row for full payload/result JSON.
+- **6 languages** — 简体中文 (default), English, 日本語, 한국어, Русский, Español. Switch via the globe selector in the top bar; choice persists in `localStorage`, or use `?lang=en`.
+- **Ctrl/Cmd + K command palette** — jump to any page, refresh data, search Agents or Tasks.
+- **Health first** — if a poll fails the last snapshot is kept and the bar shows `DEGRADED` / `RECONNECTING` instead of clearing the screen.
+
+### Run it
+
+Requirements: Node.js 18+ and a working C2 with local lab credentials (`lab-credentials.txt`, see [`docs/LAB-VM.md`](docs/LAB-VM.md)).
+
+```powershell
+# from the repository root
+node dashboard\server.mjs
+# open http://127.0.0.1:3088/
+```
+
+On Windows you can also double-click [`dashboard/start-dashboard.cmd`](dashboard/start-dashboard.cmd); it starts the hidden local server if needed and opens the correct HTTP URL in Edge. Optional port override: set `C2_UI_PORT`. Never open `index.html` directly via `file://` — the API is served by the local Node backend.
+
+> Runtime secrets, browser profiles, GeoIP cache, logs and evidence are excluded by `.gitignore`; only the console source and README screenshots are committed.
+
+---
+
 ## 💸 Why is it free?
 
 Because tools shouldn't have paywalls.
