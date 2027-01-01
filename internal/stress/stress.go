@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -34,7 +35,8 @@ type Config struct {
 	BodySize int
 	// RandomizeHeaders varies User-Agent / Accept / X-Forwarded-For per request.
 	RandomizeHeaders bool
-	// RateLimit caps total requests per second across all workers (0 = unlimited).
+	// RateLimit caps total wire events per second across all workers.
+	// 0 selects the safe default (100/s); explicit values are 1..1000000.
 	RateLimit int
 	// KeepAlive requests keep-alive explicitly, reuses transport connections,
 	// and drains response bodies (up to keepAliveDrainLimit bytes) so the
@@ -43,6 +45,13 @@ type Config struct {
 	// NoCache sends "Cache-Control: no-cache" and "Pragma: no-cache" on
 	// every request. Defaults to false, preserving prior behavior.
 	NoCache bool
+	// CacheBust enables a per-request URL cache-buster: "" (off), "query" or
+	// "path". CacheBustParam is the query key (default "_cb") and is only valid
+	// for query mode. CacheBustBytes is the random-byte count (default 8,
+	// range 4..32).
+	CacheBust      string
+	CacheBustParam string
+	CacheBustBytes int
 }
 
 var floodUserAgents = []string{
@@ -59,9 +68,12 @@ var floodUserAgents = []string{
 var floodMethods = map[string]bool{"GET": true, "POST": true, "HEAD": true, "PUT": true, "DELETE": true, "OPTIONS": true, "PATCH": true}
 
 type Stats struct {
-	Requests   int64 `json:"requests"`
-	Errors     int64 `json:"errors"`
-	DurationMs int64 `json:"duration_ms"`
+	Requests      int64            `json:"requests"`
+	Sent          int64            `json:"sent"`
+	Responses     int64            `json:"responses,omitempty"`
+	Errors        int64            `json:"errors"`
+	DurationMs    int64            `json:"duration_ms"`
+	StatusClasses map[string]int64 `json:"status_classes,omitempty"`
 }
 
 var (
@@ -95,6 +107,15 @@ func scopePortForURL(u *url.URL) (int, error) {
 func Run(ctx context.Context, cfg Config) (Stats, error) {
 	if cfg.Scope == nil {
 		return Stats{}, ErrScopeRequired
+	}
+	rate, err := normalizeRateLimit(cfg.RateLimit)
+	if err != nil {
+		return Stats{}, err
+	}
+	cfg.RateLimit = rate
+	cacheMode, cacheParam, cacheBytes, err := validateCacheBust(cfg.CacheBust, cfg.CacheBustParam, cfg.CacheBustBytes)
+	if err != nil {
+		return Stats{}, err
 	}
 	if len(cfg.URLs) == 0 {
 		return Stats{}, errors.New("stress: no URLs")
@@ -190,9 +211,13 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	defer cancel()
 	var reqCount int64
 	var errCount int64
+	var sentCount atomic.Int64
+	var respCount atomic.Int64
+	var statusCounts [6]atomic.Int64
 	var wg sync.WaitGroup
 	start := time.Now()
 	var next uint64
+	var cacheSeq atomic.Uint64
 	limiter := newRateLimiter(cfg.RateLimit)
 	for i := 0; i < conc; i++ {
 		wg.Add(1)
@@ -225,7 +250,16 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 				if len(bodyPayload) > 0 && method != http.MethodGet && method != http.MethodHead {
 					body = bytes.NewReader(bodyPayload)
 				}
-				req, err := http.NewRequestWithContext(runCtx, method, u.String(), body)
+				reqURL := u.String()
+				if cacheMode != "" {
+					var cacheErr error
+					reqURL, cacheErr = cacheBustedURL(u, cacheMode, cacheParam, cacheBytes, cacheSeq.Add(1))
+					if cacheErr != nil {
+						atomic.AddInt64(&errCount, 1)
+						continue
+					}
+				}
+				req, err := http.NewRequestWithContext(runCtx, method, reqURL, body)
 				if err != nil {
 					atomic.AddInt64(&errCount, 1)
 					continue
@@ -248,6 +282,15 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 				if cfg.KeepAlive {
 					req.Header.Set("Connection", "keep-alive")
 				}
+				var wroteOnce atomic.Bool
+				traceCtx := httptrace.WithClientTrace(runCtx, &httptrace.ClientTrace{
+					WroteRequest: func(info httptrace.WroteRequestInfo) {
+						if info.Err == nil && wroteOnce.CompareAndSwap(false, true) {
+							sentCount.Add(1)
+						}
+					},
+				})
+				req = req.WithContext(traceCtx)
 				resp, err := client.Do(req)
 				if err != nil {
 					if runCtx.Err() != nil {
@@ -255,6 +298,10 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 					}
 					atomic.AddInt64(&errCount, 1)
 					continue
+				}
+				respCount.Add(1)
+				if class := resp.StatusCode / 100; class >= 1 && class <= 5 {
+					statusCounts[class].Add(1)
 				}
 				if cfg.KeepAlive {
 					// Drain the whole body (bounded) so net/http can put the
@@ -269,7 +316,24 @@ func Run(ctx context.Context, cfg Config) (Stats, error) {
 	}
 	wg.Wait()
 	transport.CloseIdleConnections()
-	return Stats{Requests: atomic.LoadInt64(&reqCount), Errors: atomic.LoadInt64(&errCount), DurationMs: time.Since(start).Milliseconds()}, nil
+	statusClasses := make(map[string]int64)
+	for class := 1; class <= 5; class++ {
+		if n := statusCounts[class].Load(); n > 0 {
+			statusClasses[fmt.Sprintf("%dxx", class)] = n
+		}
+	}
+	var sc map[string]int64
+	if len(statusClasses) > 0 {
+		sc = statusClasses
+	}
+	return Stats{
+		Requests:      atomic.LoadInt64(&reqCount),
+		Sent:          sentCount.Load(),
+		Responses:     respCount.Load(),
+		Errors:        atomic.LoadInt64(&errCount),
+		DurationMs:    time.Since(start).Milliseconds(),
+		StatusClasses: sc,
+	}, nil
 }
 
 // keepAliveDrainLimit bounds how much of a response body KeepAlive mode reads

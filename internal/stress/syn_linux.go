@@ -20,20 +20,6 @@ import (
 // CAP_NET_RAW, or the kernel refuses the packet).
 var ErrRawSocket = errors.New("stress: raw socket unavailable")
 
-func inetChecksum(data []byte) uint16 {
-	var sum uint32
-	for i := 0; i+1 < len(data); i += 2 {
-		sum += uint32(binary.BigEndian.Uint16(data[i : i+2]))
-	}
-	if len(data)%2 == 1 {
-		sum += uint32(data[len(data)-1]) << 8
-	}
-	for sum>>16 != 0 {
-		sum = (sum & 0xffff) + (sum >> 16)
-	}
-	return ^uint16(sum)
-}
-
 // buildSYNPacket crafts a 40-byte IPv4 + TCP SYN segment with valid IPv4 and
 // TCP checksums for the given real source address (no source spoofing).
 func buildSYNPacket(srcIP, dstIP net.IP, srcPort, dstPort uint16, seq uint32) []byte {

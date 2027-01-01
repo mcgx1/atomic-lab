@@ -46,7 +46,7 @@ type HostInfo struct {
 func (e Entry) hasStructuredGate() bool {
 	return len(e.Arch) > 0 || e.KernelMin != "" || e.KernelMax != "" || len(e.KernelFixed) > 0 ||
 		e.GLIBCMin != "" || e.GLIBCMax != "" || len(e.GLIBCFixed) > 0 ||
-		e.Package != "" || e.PackageMin != "" || e.PackageMax != "" || len(e.PackageFixed) > 0 ||
+		e.Package != "" || e.PackageMin != "" || e.PackageMax != "" || len(e.PackageFixed) > 0 || len(e.PackageFixedSeries) > 0 ||
 		len(e.RequiredConfig) > 0 || len(e.ExcludedConfig) > 0 || e.ExcludedConfigMinKernel != "" ||
 		len(e.RequiredFeatures) > 0 || len(e.TestedDistros) > 0 || len(e.DistroFixes) > 0
 }
@@ -162,7 +162,7 @@ func Evaluate(entry Entry, host HostInfo) (Verdict, []string) {
 	}
 
 	// --- package version window ---------------------------------------------
-	if entry.Package != "" && (entry.PackageMin != "" || entry.PackageMax != "" || len(entry.PackageFixed) > 0) {
+	if entry.Package != "" && (entry.PackageMin != "" || entry.PackageMax != "" || len(entry.PackageFixed) > 0 || len(entry.PackageFixedSeries) > 0) {
 		v := strings.TrimSpace(host.Packages[entry.Package])
 		switch {
 		case v == "":
@@ -185,8 +185,22 @@ func Evaluate(entry Entry, host HostInfo) (Verdict, []string) {
 					pfail = true
 				}
 			}
+			// Series-scoped fixes: 1.8.32 only fixes the 1.8 line, 1.9.5p2
+			// only fixes the 1.9 line. This keeps PackageFixed's original
+			// monotonic meaning (e.g. polkit "0.120") intact.
+			for _, f := range entry.PackageFixedSeries {
+				if sameMajorMinor(v, f) && compareBound(v, f) >= 0 {
+					bad("package %s %s is at or above the fixed release %s for its series", entry.Package, v, f)
+					pfail = true
+				}
+			}
 			if !pfail {
-				ok("package %s %s is inside the affected window (min=%q max=%q) and below every known upstream fix", entry.Package, v, entry.PackageMin, entry.PackageMax)
+				if len(entry.PackageFixed) > 0 {
+					ok("package %s %s is inside the affected window (min=%q max=%q) and below every known upstream fix", entry.Package, v, entry.PackageMin, entry.PackageMax)
+				}
+				if len(entry.PackageFixedSeries) > 0 {
+					ok("package %s %s is inside the affected window (min=%q max=%q) and below every series-scoped fix %v", entry.Package, v, entry.PackageMin, entry.PackageMax, entry.PackageFixedSeries)
+				}
 			}
 		}
 	}

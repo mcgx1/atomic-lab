@@ -293,11 +293,33 @@ func TestPrivescCheckRecentLinuxCandidates(t *testing.T) {
 			t.Fatalf("candidate %q eligibility %q has no reasons", c.ID, c.Eligibility.Verdict)
 		}
 	}
-	// sudoedit (CVE-2021-3156) has no structured catalog entry: unknown, not eligible.
+	// sudoedit (CVE-2021-3156) is now a structured catalog entry. On this
+	// fixture (ubuntu 22.04, kernel 5.15.0-100) it must never be eligible:
+	// either the installed sudo is already at/above a fixed release
+	// (ineligible), the GOOS gate fails on a non-Linux test runner, or the
+	// untested distro line leaves it unknown. It is no longer the old
+	// "no structured catalog entry" unknown.
+	sawSudoedit := false
 	for _, c := range check.Candidates {
-		if c.ID == "sudoedit" && c.Eligibility.Verdict != "unknown" {
-			t.Fatalf("sudoedit should be unknown (no structured catalog entry), got %+v", c.Eligibility)
+		if c.ID != "sudoedit" {
+			continue
 		}
+		sawSudoedit = true
+		if c.CVE != "CVE-2021-3156" {
+			t.Fatalf("sudoedit candidate should carry CVE-2021-3156, got %q", c.CVE)
+		}
+		if c.Eligibility == nil || len(c.Eligibility.Reasons) == 0 {
+			t.Fatalf("sudoedit must carry a structured verdict with reasons, got %+v", c.Eligibility)
+		}
+		if c.Eligibility.Verdict == "eligible" {
+			t.Fatalf("sudoedit must not be eligible on this fixture, got %+v", c.Eligibility)
+		}
+		if !isKnownEligibilityVerdict(c.Eligibility.Verdict) {
+			t.Fatalf("sudoedit has invalid verdict %q", c.Eligibility.Verdict)
+		}
+	}
+	if !sawSudoedit {
+		t.Fatal("sudoedit candidate disappeared")
 	}
 }
 

@@ -52,13 +52,17 @@ func main() {
 	apiToken := flag.String("api-token", os.Getenv("ATOMIC_API_TOKEN"), "API bearer token for artifact download-token requests (or env ATOMIC_API_TOKEN)")
 	artifactPubPath := flag.String("artifact-pub", "secrets/artifact-signing.pub", "Ed25519 artifact signing public key file")
 	concurrencyOverride := flag.Int("concurrency", 0, "override job concurrency (0 = use job value)")
-	credMaxAttempts := flag.Int("cred-max-attempts", 0, "default max credential attempts per target (0 = unlimited)")
-	credDelayMs := flag.Int("cred-delay-ms", 0, "default fixed delay between credential attempts for one target, ms (0 = none)")
-	credBackoffBaseMs := flag.Int("cred-backoff-base-ms", 0, "default base exponential backoff after consecutive credential failures, ms (0 = off)")
-	credBackoffMaxMs := flag.Int("cred-backoff-max-ms", 0, "default max exponential backoff cap, ms (0 = base, no growth)")
-	credStopOnSuccess := flag.Bool("cred-stop-on-success", false, "stop credential attempts on first success (historical default behaviour; explicit form for job-spec parity)")
-	credLockoutSec := flag.Int("cred-lockout-sec", 0, "default lockout cooldown seconds; lockout-looking errors skip the target for this long (0 = off)")
+	credDefaults := defaultWorkerCredentialOptions()
+	credMaxAttempts := flag.Int("cred-max-attempts", credDefaults.MaxAttemptsPerTarget, "default max credential attempts per target (default 5; 0 = unlimited)")
+	credDelayMs := flag.Int("cred-delay-ms", credDefaults.PerTargetDelayMs, "default fixed delay between credential attempts for one target, ms (default 1000; 0 = none)")
+	credBackoffBaseMs := flag.Int("cred-backoff-base-ms", credDefaults.BackoffBaseMs, "default base exponential backoff after consecutive credential failures, ms (default 2000; 0 = off)")
+	credBackoffMaxMs := flag.Int("cred-backoff-max-ms", credDefaults.BackoffMaxMs, "default max exponential backoff cap, ms (default 30000; 0 = base, no growth)")
+	credStopOnSuccess := flag.Bool("cred-stop-on-success", credDefaults.StopOnSuccess, "stop credential attempts on first success (default true; engine always stops on success)")
+	credLockoutSec := flag.Int("cred-lockout-sec", credDefaults.LockoutCooldownSec, "default lockout cooldown seconds; lockout-looking errors skip the target for this long (default 900; 0 = off)")
 	credMaxUnknown := flag.Int("cred-max-unknown-errors", 0, "default unknown-error budget per target before skipping it (0 = stop on first non-auth error)")
+	credJitter := flag.Int("cred-jitter-percent", credDefaults.JitterPercent, "default +/- pacing jitter percent for credential waits (default 20; 0 = none)")
+	credGlobalRate := flag.Int("cred-global-rate", credDefaults.GlobalAttemptsPerSecond, "default global credential attempts per second per worker engine (default 2; 0 = unlimited)")
+	credLegacy := flag.Bool("cred-legacy", false, "disable default credential safety guards and restore historical unlimited/no-delay/no-lockout behaviour")
 	useCredPack := flag.Bool("cred-pack", false, "also load the built-in lab default credential pack (telnet/ssh entries from internal/credpack); can be used without -username/-password for lab-only credential stages")
 	pollInterval := flag.Duration("poll", 2*time.Second, "lease poll interval")
 	leaseHeartbeat := flag.Duration("heartbeat", 30*time.Second, "lease heartbeat interval")
@@ -100,7 +104,7 @@ func main() {
 			os.Exit(2)
 		}
 	} else if *username != "" && *password != "" {
-		creds = []propagation.Credential{{ID: "worker-cred", Profile: "lab", Username: *username, Password: *password}}
+		creds = []propagation.Credential{workerPasswordCredential(*username, *password)}
 	} else if !*useCredPack {
 		fmt.Fprintln(os.Stderr, "error: provide -profile or -username and -password/ATOMIC_LAB_PASSWORD (or -cred-pack for the built-in lab default pack)")
 		os.Exit(2)
@@ -111,13 +115,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, "error: load built-in credential pack:", perr)
 			os.Exit(2)
 		}
-		for _, svc := range []string{"ssh", "telnet"} {
-			for _, e := range pack.EntriesForService(svc) {
-				creds = append(creds, propagation.Credential{ID: "builtin:" + e.ID, Profile: "builtin-credpack", Username: e.Username, Password: e.Password})
-			}
-		}
-		// Credential weights are preserved by order: EntriesForService returns
-		// highest-weight first, which is the order the engine tries them in.
+		creds = append(creds, builtinCredpackCredentials(pack)...)
+		// builtinCredpackCredentials keeps service/vendor/weight/tags per entry;
+		// EntriesForService also returns highest-weight first within a service.
 		if len(creds) == 0 {
 			fmt.Fprintln(os.Stderr, "error: built-in credential pack produced no ssh/telnet entries")
 			os.Exit(2)
@@ -150,14 +150,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
 	}
-	workerCredPolicy := propagation.CredentialPolicy{
-		MaxAttemptsPerTarget: *credMaxAttempts,
-		PerTargetDelayMs:     *credDelayMs,
-		BackoffBaseMs:        *credBackoffBaseMs,
-		BackoffMaxMs:         *credBackoffMaxMs,
-		StopOnSuccess:        *credStopOnSuccess,
-		LockoutCooldownSec:   *credLockoutSec,
-		MaxUnknownErrors:     *credMaxUnknown,
+	workerCredPolicy := buildWorkerCredentialPolicy(workerCredentialOptions{
+		MaxAttemptsPerTarget:    *credMaxAttempts,
+		PerTargetDelayMs:        *credDelayMs,
+		BackoffBaseMs:           *credBackoffBaseMs,
+		BackoffMaxMs:            *credBackoffMaxMs,
+		StopOnSuccess:           *credStopOnSuccess,
+		LockoutCooldownSec:      *credLockoutSec,
+		MaxUnknownErrors:        *credMaxUnknown,
+		JitterPercent:           *credJitter,
+		GlobalAttemptsPerSecond: *credGlobalRate,
+	}, *credLegacy)
+	if *credLegacy {
+		fmt.Fprintln(os.Stderr, "warning: -cred-legacy enabled: unlimited credential attempts, no pacing/jitter/global rate limit/lockout cooldown")
 	}
 	prop := propagation.NewPropagator(scope, nil, nil)
 	// Worker-flag policy is the default for any job whose spec does not set a
@@ -213,29 +218,34 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // credential policy. The preferred shape is the nested "credential_policy"
 // object; flat aliases at the top level of spec_json are also accepted.
 type credentialPolicySpec struct {
-	CredentialPolicy     *propagatorrpc.CredentialPolicy `json:"credential_policy,omitempty"`
-	MaxAttemptsPerTarget *int                            `json:"max_attempts_per_target,omitempty"`
-	PerTargetDelayMs     *int                            `json:"per_target_delay_ms,omitempty"`
-	BackoffBaseMs        *int                            `json:"backoff_base_ms,omitempty"`
-	BackoffMaxMs         *int                            `json:"backoff_max_ms,omitempty"`
-	StopOnSuccess        *bool                           `json:"stop_on_success,omitempty"`
-	LockoutCooldownSec   *int                            `json:"lockout_cooldown_sec,omitempty"`
-	MaxUnknownErrors     *int                            `json:"max_unknown_errors,omitempty"`
+	CredentialPolicy        *propagatorrpc.CredentialPolicy `json:"credential_policy,omitempty"`
+	MaxAttemptsPerTarget    *int                            `json:"max_attempts_per_target,omitempty"`
+	PerTargetDelayMs        *int                            `json:"per_target_delay_ms,omitempty"`
+	BackoffBaseMs           *int                            `json:"backoff_base_ms,omitempty"`
+	BackoffMaxMs            *int                            `json:"backoff_max_ms,omitempty"`
+	StopOnSuccess           *bool                           `json:"stop_on_success,omitempty"`
+	LockoutCooldownSec      *int                            `json:"lockout_cooldown_sec,omitempty"`
+	MaxUnknownErrors        *int                            `json:"max_unknown_errors,omitempty"`
+	JitterPercent           *int                            `json:"jitter_percent,omitempty"`
+	GlobalAttemptsPerSecond *int                            `json:"global_attempts_per_second,omitempty"`
 }
 
 func (s credentialPolicySpec) flat() *propagatorrpc.CredentialPolicy {
 	if s.MaxAttemptsPerTarget == nil && s.PerTargetDelayMs == nil && s.BackoffBaseMs == nil && s.BackoffMaxMs == nil &&
-		s.StopOnSuccess == nil && s.LockoutCooldownSec == nil && s.MaxUnknownErrors == nil {
+		s.StopOnSuccess == nil && s.LockoutCooldownSec == nil && s.MaxUnknownErrors == nil &&
+		s.JitterPercent == nil && s.GlobalAttemptsPerSecond == nil {
 		return nil
 	}
 	return &propagatorrpc.CredentialPolicy{
-		MaxAttemptsPerTarget: s.MaxAttemptsPerTarget,
-		PerTargetDelayMs:     s.PerTargetDelayMs,
-		BackoffBaseMs:        s.BackoffBaseMs,
-		BackoffMaxMs:         s.BackoffMaxMs,
-		StopOnSuccess:        s.StopOnSuccess,
-		LockoutCooldownSec:   s.LockoutCooldownSec,
-		MaxUnknownErrors:     s.MaxUnknownErrors,
+		MaxAttemptsPerTarget:    s.MaxAttemptsPerTarget,
+		PerTargetDelayMs:        s.PerTargetDelayMs,
+		BackoffBaseMs:           s.BackoffBaseMs,
+		BackoffMaxMs:            s.BackoffMaxMs,
+		StopOnSuccess:           s.StopOnSuccess,
+		LockoutCooldownSec:      s.LockoutCooldownSec,
+		MaxUnknownErrors:        s.MaxUnknownErrors,
+		JitterPercent:           s.JitterPercent,
+		GlobalAttemptsPerSecond: s.GlobalAttemptsPerSecond,
 	}
 }
 
@@ -273,6 +283,12 @@ func resolveCredentialPolicy(job *propagatorrpc.Job, defaults propagation.Creden
 		}
 		if w.MaxUnknownErrors != nil {
 			out.MaxUnknownErrors = *w.MaxUnknownErrors
+		}
+		if w.JitterPercent != nil {
+			out.JitterPercent = *w.JitterPercent
+		}
+		if w.GlobalAttemptsPerSecond != nil {
+			out.GlobalAttemptsPerSecond = *w.GlobalAttemptsPerSecond
 		}
 	}
 	if len(job.Spec) > 0 {
@@ -469,7 +485,7 @@ func effectiveHeartbeat(leaseUntil int64, configured time.Duration) time.Duratio
 
 func deliverySupportedKind(kind string) bool {
 	switch kind {
-	case "ssh", "telnet", "shellshock-http", "apache-cgi-http", "struts2-ognl-http", "drupalgeddon2-http", "docker-exec", "conn-shell", "redis-lua-rce", "webmin-cve-2019-15107", "vsftpd-backdoor":
+	case "ssh", "telnet", "shellshock-http", "apache-cgi-http", "struts2-ognl-http", "drupalgeddon2-http", "docker-exec", "conn-shell", "redis-lua-rce", "webmin-cve-2019-15107", "vsftpd-backdoor", "mvpower-jaws-http", "tbk-dvr-http":
 		return true
 	default:
 		return false

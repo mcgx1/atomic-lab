@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,12 @@ type Engine struct {
 	Logger     *slog.Logger
 	mu         sync.RWMutex
 	connectors map[string]Connector
+	limiter    *attemptRateLimiter
+
+	// Test hooks. Nil means production behaviour (time.Now based pacing and
+	// math/rand jitter).
+	jitterSample func() float64
+	sleepFn      func(context.Context, time.Duration) error
 
 	// cooldown remembers per-target lockout windows (until time) recorded by
 	// TryCredentialsWithPolicy when LockoutCooldownSec > 0. It is shared
@@ -29,7 +36,7 @@ func NewEngine(scope *Scope, logger *slog.Logger) *Engine {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	e := &Engine{Scope: scope, Logger: logger, connectors: make(map[string]Connector)}
+	e := &Engine{Scope: scope, Logger: logger, connectors: make(map[string]Connector), limiter: &attemptRateLimiter{}}
 	_ = e.Register(NewSSHConnector(logger))
 	_ = e.Register(NewTelnetConnector(logger))
 	return e
@@ -69,6 +76,9 @@ func (e *Engine) Attempt(ctx context.Context, t Target, cred Credential) (*Outco
 	protocol := InferProtocol(t)
 	if protocol == "" {
 		return nil, fmt.Errorf("%w: cannot infer protocol for port %d", ErrUnsupportedProtocol, t.Port)
+	}
+	if !CredentialMatchesProtocol(cred, protocol) {
+		return nil, fmt.Errorf("%w: credential service %q does not match target protocol %q", ErrUnsupportedProtocol, cred.Service, protocol)
 	}
 	connector, ok := e.Connector(protocol)
 	if !ok {
@@ -121,6 +131,69 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// sleep uses the test hook when present and otherwise waits on the context.
+func (e *Engine) sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	if e.sleepFn != nil {
+		return e.sleepFn(ctx, d)
+	}
+	return sleepContext(ctx, d)
+}
+
+func (e *Engine) jitterValue() float64 {
+	if e.jitterSample != nil {
+		return e.jitterSample()
+	}
+	return rand.Float64()
+}
+
+// attemptRateLimiter is a tiny token-bucket style pacer shared by every
+// target/job using one Engine. Each caller reserves the next attempt slot and
+// sleeps for its reservation, so concurrent workers cannot burst past the
+// configured global rate. A rate change simply applies the new interval to
+// subsequent reservations.
+type attemptRateLimiter struct {
+	mu   sync.Mutex
+	next time.Time
+}
+
+func (l *attemptRateLimiter) reserve(now time.Time, interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.next.IsZero() || l.next.Before(now) {
+		l.next = now
+	}
+	wait := l.next.Sub(now)
+	l.next = l.next.Add(interval)
+	return wait
+}
+
+func (e *Engine) globalLimiter() *attemptRateLimiter {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.limiter == nil {
+		e.limiter = &attemptRateLimiter{}
+	}
+	return e.limiter
+}
+
+func (e *Engine) waitGlobalAttempt(ctx context.Context, perSecond int) error {
+	if perSecond <= 0 {
+		return nil
+	}
+	interval := time.Second / time.Duration(perSecond)
+	if interval <= 0 {
+		return nil
+	}
+	wait := e.globalLimiter().reserve(time.Now(), interval)
+	return e.sleep(ctx, wait)
 }
 
 // lockoutIndicators are lower-case substrings that identify a lockout or
@@ -240,6 +313,9 @@ func (e *Engine) TryCredentials(ctx context.Context, t Target, creds []Credentia
 func (e *Engine) TryCredentialsWithPolicy(ctx context.Context, t Target, creds []Credential, policy CredentialPolicy) (*Outcome, error) {
 	policy = policy.sanitized()
 	logger := e.logger()
+	// Service-tagged credentials only reach their matching connector. Generic
+	// credentials (empty Service) remain valid for every supported protocol.
+	creds = FilterCredentialsForProtocol(creds, InferProtocol(t))
 	cooldown := time.Duration(policy.LockoutCooldownSec) * time.Second
 	if cooldown > 0 {
 		if remaining := e.cooldownRemaining(t, time.Now()); remaining > 0 {
@@ -259,9 +335,9 @@ func (e *Engine) TryCredentialsWithPolicy(ctx context.Context, t Target, creds [
 			break
 		}
 		if attempts > 0 {
-			if wait := policy.waitAfterFailures(consecutiveFailures); wait > 0 {
+			if wait := policy.waitAfterFailuresWithJitter(consecutiveFailures, e.jitterValue()); wait > 0 {
 				logger.Debug("credential attempt pacing wait", "target", targetCooldownKey(t), "wait_ms", wait.Milliseconds(), "consecutive_failures", consecutiveFailures)
-				if err := sleepContext(ctx, wait); err != nil {
+				if err := e.sleep(ctx, wait); err != nil {
 					return nil, err
 				}
 			}
@@ -271,6 +347,9 @@ func (e *Engine) TryCredentialsWithPolicy(ctx context.Context, t Target, creds [
 					return nil, lockedOutError(t, remaining)
 				}
 			}
+		}
+		if err := e.waitGlobalAttempt(ctx, policy.GlobalAttemptsPerSecond); err != nil {
+			return nil, err
 		}
 		attempts++
 		out, err := e.Attempt(ctx, t, cred)

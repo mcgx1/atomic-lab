@@ -37,15 +37,22 @@ type Target struct {
 
 // Credential is one lab username/password pair. Never log Password.
 type Credential struct {
-	ID       string `json:"id,omitempty"`
-	Profile  string `json:"profile,omitempty"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+	ID      string `json:"id,omitempty"`
+	Profile string `json:"profile,omitempty"`
+	// Service is the protocol this credential is intended for (for example
+	// "ssh" or "telnet"). Empty means a generic operator-supplied credential
+	// that may be used with any supported connector.
+	Service  string   `json:"service,omitempty"`
+	Vendor   string   `json:"vendor,omitempty"`
+	Weight   int      `json:"weight,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Username string   `json:"username"`
+	Password string   `json:"password"`
 }
 
 // String returns a redacted representation safe for logs.
 func (c Credential) String() string {
-	return fmt.Sprintf("credential{id=%q profile=%q user=%q password=***}", c.ID, c.Profile, c.Username)
+	return fmt.Sprintf("credential{id=%q profile=%q service=%q user=%q password=***}", c.ID, c.Profile, c.Service, c.Username)
 }
 
 // Outcome reports a successful login.
@@ -101,4 +108,29 @@ func DefaultPort(protocol string) int {
 	default:
 		return 0
 	}
+}
+
+// CredentialMatchesProtocol reports whether cred may be tried against a
+// target speaking protocol. A credential with an explicit service only
+// matches that service; an empty service is a generic operator-supplied
+// credential and remains usable for every supported protocol.
+func CredentialMatchesProtocol(cred Credential, protocol string) bool {
+	want := strings.ToLower(strings.TrimSpace(cred.Service))
+	if want == "" {
+		return true
+	}
+	return want == strings.ToLower(strings.TrimSpace(protocol))
+}
+
+// FilterCredentialsForProtocol returns a copy of creds containing only the
+// credentials applicable to protocol. Generic credentials (empty Service)
+// are preserved. The input slice is never modified.
+func FilterCredentialsForProtocol(creds []Credential, protocol string) []Credential {
+	out := make([]Credential, 0, len(creds))
+	for _, c := range creds {
+		if CredentialMatchesProtocol(c, protocol) {
+			out = append(out, c)
+		}
+	}
+	return out
 }

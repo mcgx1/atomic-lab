@@ -29,17 +29,23 @@ type Entry struct {
 	// with fewer segments covers all extensions (KernelMax "5.16" accepts
 	// 5.16.11), vendor suffixes are significant ("5.15.0-101-generic" >=
 	// "5.15.0-101") and "~" sorts lowest.
-	Arch                    []string            `json:"arch,omitempty"`                       // supported GOARCH values, e.g. ["amd64"]
-	KernelMin               string              `json:"kernel_min,omitempty"`                 // inclusive minimum affected kernel release
-	KernelMax               string              `json:"kernel_max,omitempty"`                 // inclusive maximum affected kernel release (series prefix such as "5.16" accepted)
-	KernelFixed             []string            `json:"kernel_fixed,omitempty"`               // upstream fixed releases; each applies only to hosts on the same major.minor series
-	GLIBCMin                string              `json:"glibc_min,omitempty"`                  // inclusive minimum affected glibc version
-	GLIBCMax                string              `json:"glibc_max,omitempty"`                  // inclusive maximum affected glibc version
-	GLIBCFixed              []string            `json:"glibc_fixed,omitempty"`                // upstream fixed glibc versions; each applies only to the same major.minor series
-	Package                 string              `json:"package,omitempty"`                    // HostInfo.Packages key for the package version window ("sudo", "polkit")
-	PackageMin              string              `json:"package_min,omitempty"`                // inclusive minimum affected package version
-	PackageMax              string              `json:"package_max,omitempty"`                // inclusive maximum affected package version
-	PackageFixed            []string            `json:"package_fixed,omitempty"`              // upstream fixed package versions; monotonic (host >= threshold is fixed)
+	Arch         []string `json:"arch,omitempty"`          // supported GOARCH values, e.g. ["amd64"]
+	KernelMin    string   `json:"kernel_min,omitempty"`    // inclusive minimum affected kernel release
+	KernelMax    string   `json:"kernel_max,omitempty"`    // inclusive maximum affected kernel release (series prefix such as "5.16" accepted)
+	KernelFixed  []string `json:"kernel_fixed,omitempty"`  // upstream fixed releases; each applies only to hosts on the same major.minor series
+	GLIBCMin     string   `json:"glibc_min,omitempty"`     // inclusive minimum affected glibc version
+	GLIBCMax     string   `json:"glibc_max,omitempty"`     // inclusive maximum affected glibc version
+	GLIBCFixed   []string `json:"glibc_fixed,omitempty"`   // upstream fixed glibc versions; each applies only to the same major.minor series
+	Package      string   `json:"package,omitempty"`       // HostInfo.Packages key for the package version window ("sudo", "polkit")
+	PackageMin   string   `json:"package_min,omitempty"`   // inclusive minimum affected package version
+	PackageMax   string   `json:"package_max,omitempty"`   // inclusive maximum affected package version
+	PackageFixed []string `json:"package_fixed,omitempty"` // upstream fixed package versions; monotonic (host >= threshold is fixed)
+	// PackageFixedSeries lists fixed package releases whose threshold only
+	// applies to hosts on the same major.minor series (for example 1.8.32
+	// fixes the 1.8 line while 1.9.5p1, numerically newer, is still
+	// vulnerable until 1.9.5p2). Unlike PackageFixed this is not monotonic
+	// across series; PackageFixed keeps its original meaning.
+	PackageFixedSeries      []string            `json:"package_fixed_series,omitempty"`
 	RequiredConfig          []string            `json:"required_config,omitempty"`            // kernel CONFIG_* options that must be enabled
 	ExcludedConfig          []string            `json:"excluded_config,omitempty"`            // kernel CONFIG_* options that must be disabled
 	ExcludedConfigMinKernel string              `json:"excluded_config_min_kernel,omitempty"` // ExcludedConfig is only evaluated for hosts at/above this kernel release
@@ -51,6 +57,11 @@ type Entry struct {
 	RiskOfCrash             bool                `json:"risk_of_crash,omitempty"`              // failed attempts may crash or panic the host
 	NeedsReboot             bool                `json:"needs_reboot,omitempty"`               // reboot the lab VM after a run
 	NeedsRoot               bool                `json:"needs_root,omitempty"`                 // requires an existing root context (false for every LPE entry here)
+	// HarnessTimeoutSec optionally raises the local_privesc_run timeout for
+	// this CVE (seconds). The default stays 60s; a task payload may still
+	// override it per request (clamped to 600s). It is operator guidance only
+	// and never gates eligibility.
+	HarnessTimeoutSec int `json:"harness_timeout_sec,omitempty"`
 }
 
 func supportFor(id string) string {
@@ -61,6 +72,12 @@ func supportFor(id string) string {
 		return "builtin-pwnkit-gconv-path harness (linux/amd64 + linux/arm64; embedded gconv module triggers real pkexec argc==0 exploit; EnablePrivescRun=true required; real VM verification pending)"
 	case "CVE-2019-14287":
 		return "builtin-sudo-uid-minus-one harness (all Linux arches; real `sudo -n -u#-1` attempt; requires vulnerable sudo + matching sudoers rule; EnablePrivescRun=true required; real VM verification pending)"
+	case "CVE-2021-3156":
+		return "no builtin; external harness required (PrivescHarnessDir/CVE-2021-3156). Public exploits target specific x86-64 sudo builds; operator supplies the harness and a root-owned marker check; EnablePrivescRun=true required"
+	case "CVE-2025-32462":
+		return "metadata-only (no builtin, no harness shipped); exploitability depends on a host-scoped sudoers rule, which the gate can only probe best-effort"
+	case "CVE-2026-31431":
+		return "no builtin; external harness required (PrivescHarnessDir/CVE-2026-31431). Public PoC is a deterministic page-cache write with no kernel panic; operator supplies the harness; EnablePrivescRun=true required"
 	case "CVE-2024-6387":
 		return "detection-only banner candidate; external harness required for RCE"
 	case "CVE-2024-3094":
@@ -196,6 +213,57 @@ func Catalog() []Entry {
 			Reliability: "high",
 		},
 		{
+			ID: "CVE-2021-3156", CVE: "CVE-2021-3156", Name: "sudo sudoedit shell-mode argument unescaping heap overflow (Baron Samedit)", Year: 2021,
+			Component: "sudo (sudoedit argument parsing / sudoers plugin)", Category: "userland-lpe",
+			Affected:      "sudo 1.7.7 through 1.7.10p9, 1.8.2 through 1.8.31p2, 1.9.0 through 1.9.5p1; upstream fixed in 1.8.32 and 1.9.5p2; vendor backports differ",
+			Preconditions: "Local unprivileged user; setuid-root sudo with /etc/sudoers present; no password and no sudoers entry required for the vulnerable flow",
+			Confidence:    "high", LocalPrivesc: true, LabOnly: true,
+			Sources: []string{
+				"https://www.sudo.ws/security/advisories/unescape_overflow/",
+				"https://blog.qualys.com/vulnerabilities-research/2021/01/26/cve-2021-3156-heap-based-buffer-overflow-in-sudo-baron-samedit",
+				"https://nvd.nist.gov/vuln/detail/CVE-2021-3156",
+			},
+			// The flaw is architecture-independent, but the curated public
+			// exploits carry build-specific layouts for x86-64 sudo packages.
+			// Keep the gate narrow: other arches report ineligible, never
+			// eligible, because no harness is shipped for them.
+			Arch: []string{"amd64"},
+			// Upstream ranges are NOT one monotonic window: 1.8.32 fixes the
+			// 1.8 line while 1.9.5p1 (numerically >= 1.8.32) is still
+			// vulnerable. PackageFixed (monotonic) cannot express that, so
+			// the two fixes are listed as series-scoped thresholds instead.
+			// Known gap: 1.8.0/1.8.1 (between PackageMin and the 1.8.2 range
+			// start) are inside the numeric window but were never affected;
+			// those releases pre-date the vulnerable rewrite and are not
+			// worth an extra field. PackageMax "1.9" bounds the affected 1.x
+			// lines so a future 1.10 line is not reported eligible.
+			Package:            "sudo",
+			PackageMin:         "1.7.7",
+			PackageMax:         "1.9",
+			PackageFixedSeries: []string{"1.8.32", "1.9.5p2"},
+			RequiredFeatures:   []string{"sudo_setuid"},
+			// Only the distro lines whose fixed package versions are asserted
+			// from public advisories are listed. Every other line stays
+			// "unknown" (TestedDistros) rather than being reported eligible.
+			// These three vendor fix levels come from the public advisories'
+			// commonly cited values; re-verify against USN/RHSA/DSA before
+			// relying on a verdict in a report. Nothing is extrapolated to
+			// releases that are not listed.
+			TestedDistros: []string{"ubuntu 18.04", "ubuntu 20.04", "debian 10"},
+			DistroFixes: map[string][]string{
+				"ubuntu 18.04": {"1.8.21p2-3ubuntu1.4"},
+				"ubuntu 20.04": {"1.8.31-1ubuntu1.2"},
+				"debian 10":    {"1.8.27-1+deb10u3"},
+			},
+			SideEffects: []string{
+				"userland heap corruption inside the setuid sudo process only; a build mismatch crashes sudoedit, not the kernel",
+				"public exploits are bound to specific sudo builds (Ubuntu 18.04/20.04, Debian 10 era); other builds need re-targeting",
+				"no persistent file modification; no reboot required",
+			},
+			Reliability:       "high",
+			HarnessTimeoutSec: 90,
+		},
+		{
 			ID: "CVE-2022-0847", CVE: "CVE-2022-0847", Name: "Dirty Pipe page-cache overwrite", Year: 2022,
 			Component: "Linux kernel pipe buffer / page cache", Category: "kernel-lpe",
 			Affected:      "Linux 5.8+ before 5.16.11 / 5.15.25 / 5.10.102 (distro fixes vary)",
@@ -250,7 +318,7 @@ func Catalog() []Entry {
 		{
 			ID: "CVE-2025-32463", CVE: "CVE-2025-32463", Name: "sudo --chroot nsswitch.conf local root", Year: 2025,
 			Component: "sudo", Category: "userland-lpe",
-			Affected:      "sudo before 1.9.17p1; Ubuntu 24.04/24.10/25.04 fixed, 22.04 and older not affected",
+			Affected:      "sudo 1.9.14 through 1.9.17 inclusive (fixed in 1.9.17p1, which reverts and deprecates --chroot); Ubuntu 24.04/24.10/25.04 fixed, 22.04 and older not affected",
 			Preconditions: "Local user with sudo capability/rule allowing the vulnerable chroot path; Ubuntu CVSS 9.3",
 			Confidence:    "low", LocalPrivesc: true, LabOnly: true,
 			Sources: []string{"https://ubuntu.com/security/CVE-2025-32463"},
@@ -266,8 +334,37 @@ func Catalog() []Entry {
 			DistroFixes: map[string][]string{
 				"ubuntu 24.04": {"1.9.15p5-3ubuntu5.24.04.1"}, // USN-7604-1
 			},
-			SideEffects: []string{"userland only: creates a temporary chroot directory with a crafted /etc/nsswitch.conf and NSS library, then invokes sudo --chroot; no kernel modification expected"},
+			SideEffects: []string{
+				"userland only: creates a temporary chroot directory with a crafted /etc/nsswitch.conf and NSS library, then invokes sudo --chroot; no kernel modification expected",
+				"the matching sudoers rule must actually allow -R (CHROOT=... or runchroot=); the harness runs without a TTY, so a NOPASSWD rule or cached credentials are needed",
+			},
 			Reliability: "high",
+		},
+		{
+			ID: "CVE-2025-32462", CVE: "CVE-2025-32462", Name: "sudo --host option not restricted to listing (host-scoped sudoers rules)", Year: 2025,
+			Component: "sudo", Category: "userland-lpe",
+			Affected:      "sudo 1.8.8 through 1.9.17 inclusive (upstream fixed in 1.9.17p1); only exploitable when sudoers contains a rule whose host field is neither the current host nor ALL and the user is listed there",
+			Preconditions: "Local user listed in a host-scoped sudoers rule (e.g. `alice cerebus = ALL`); -h/--host is accepted when running a command instead of being limited to -l/--list",
+			Confidence:    "medium", LocalPrivesc: true, LabOnly: true,
+			Sources: []string{
+				"https://www.sudo.ws/security/advisories/host_any/",
+				"https://ubuntu.com/security/CVE-2025-32462",
+			},
+			// No architecture-specific code path and no harness is shipped:
+			// exploitability is entirely a matter of sudoers configuration,
+			// which the gate models only through the positive-only feature
+			// sudoers_host_scoped_rule (unreadable sudoers -> unknown).
+			// Fixed is a single monotonic threshold (1.9.17p1), so the
+			// original PackageFixed semantics apply.
+			Package:          "sudo",
+			PackageMin:       "1.8.8",
+			PackageFixed:     []string{"1.9.17p1"},
+			RequiredFeatures: []string{"sudoers_host_scoped_rule"},
+			SideEffects: []string{
+				"userland only: runs a command through `sudo -h <other-host>`; no kernel change and no persistent file modification",
+				"requires a positively observed host-scoped sudoers rule; unreadable sudoers leaves the feature unreported (unknown), never eligible",
+			},
+			Reliability: "medium",
 		},
 		{
 			ID: "CVE-2024-6387", CVE: "CVE-2024-6387", Name: "regreSSHion OpenSSH server signal race", Year: 2024,
@@ -306,6 +403,41 @@ func Catalog() []Entry {
 			},
 			SideEffects: []string{"kernel UAF via io_uring provided-buffer rings; a failed attempt may crash the host"},
 			Reliability: "low", RiskOfCrash: true, NeedsReboot: true,
+		},
+		{
+			ID: "CVE-2026-31431", CVE: "CVE-2026-31431", Name: "CopyFail: algif_aead in-place decrypt on splice-pinned pages to page-cache write", Year: 2026,
+			Component: "Linux kernel crypto AF_ALG (algif_aead)", Category: "kernel-lpe",
+			Affected:      "Linux 4.17+ (algif_aead) with AF_ALG AEAD reachable; fixed upstream by a664bf3d603d; stable fixes 5.10.254 / 5.15.204 / 6.1.170 / 6.6.137 / 6.12.85 / 6.18.22 / 6.19.12 / 7.0 per the kernel CVE mbox; vendor backports differ",
+			Preconditions: "Local unprivileged user; AF_ALG aead reachable (CONFIG_CRYPTO_USER_API_AEAD; algif_aead loaded, built-in or autoloadable); a readable setuid-root ELF (public PoC defaults to /usr/bin/su); no user namespace or network needed; public PoC is Python 3.10+ on x86-64",
+			Confidence:    "high", LocalPrivesc: true, LabOnly: true,
+			Sources: []string{
+				"https://kb.cert.org/vuls/id/260001",
+				"https://copy.fail/",
+				"https://github.com/theori-io/copy-fail-CVE-2026-31431",
+				"https://www.openwall.com/lists/oss-security/2026/04/29/23",
+			},
+			Arch:        []string{"amd64"},
+			KernelMin:   "4.17",
+			KernelMax:   "7.0",
+			KernelFixed: []string{"5.10.254", "5.15.204", "6.1.170", "6.6.137", "6.12.85", "6.18.22", "6.19.12", "7.0"},
+			// Both the compile-time knob and the runtime availability probe
+			// are required. A missing config read answers unknown; an
+			// explicitly disabled knob or an observed absence is ineligible.
+			RequiredConfig:   []string{"CONFIG_CRYPTO_USER_API_AEAD"},
+			RequiredFeatures: []string{"algif_aead_available"},
+			// Only the distro lines on which the public disclosure verified
+			// the flaw are listed. No vendor-fixed ABI values are asserted
+			// here (the disclosure names affected kernels only), so these
+			// lines remain eligible inside the upstream window until an
+			// operator adds DistroFixes; other lines stay unknown.
+			TestedDistros: []string{"ubuntu 24.04", "amzn 2023", "rhel 10.1", "sles 16"},
+			SideEffects: []string{
+				"rewrites page cache of a readable file (public PoC targets the setuid su binary) without marking it dirty; on-disk content is unchanged and the modification disappears after reboot or drop_caches",
+				"deterministic straight-line flaw: no race, no per-build offsets and no kernel panic expected; every exec of the targeted binary in the same boot maps the modified page",
+				"shared page cache makes this a container-escape primitive to host root; it is not a VM escape",
+			},
+			Reliability: "high",
+			NeedsReboot: true,
 		},
 		{
 			ID: "CVE-2022-0543", CVE: "CVE-2022-0543", Name: "Redis Lua sandbox escape (Debian/Ubuntu package.loadlib)", Year: 2022,

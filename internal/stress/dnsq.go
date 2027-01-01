@@ -30,6 +30,10 @@ func runDNSQ(ctx context.Context, cfg VectorConfig) (VectorStats, error) {
 	if labelMax > 63 {
 		labelMax = 63
 	}
+	plan, err := newDNSQueryPlan(cfg, labelMax)
+	if err != nil {
+		return VectorStats{}, err
+	}
 	limiter := newRateLimiter(cfg.RateLimit)
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Duration)
 	defer cancel()
@@ -71,7 +75,13 @@ func runDNSQ(ctx context.Context, cfg VectorConfig) (VectorStats, error) {
 					}
 					conn, cur = c, tgt
 				}
-				pkt := buildDNSQuery(labelMax)
+				pkt, buildErr := plan.build()
+				if buildErr != nil {
+					errCount.Add(1)
+					_ = conn.Close()
+					conn = nil
+					continue
+				}
 				_ = conn.SetWriteDeadline(time.Now().Add(cfg.Timeout))
 				n, err := conn.Write(pkt)
 				if err != nil {

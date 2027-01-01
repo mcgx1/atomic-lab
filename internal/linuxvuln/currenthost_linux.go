@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -31,6 +30,7 @@ var probedConfigs = []string{
 	"CONFIG_IKCONFIG",
 	"CONFIG_IKCONFIG_PROC",
 	"CONFIG_STATIC_USERMODEHELPER",
+	"CONFIG_CRYPTO_USER_API_AEAD", // CopyFail CVE-2026-31431 reachability (algif_aead)
 }
 
 // watchedDpkgPackages maps dpkg package names to canonical HostInfo.Packages
@@ -63,7 +63,7 @@ func CurrentHost() HostInfo {
 	host.DistroID, host.DistroVersion = readOSReleaseFile("/etc/os-release")
 	host.GLIBCVersion = detectGLIBCVersion()
 	host.Configs = readKernelConfigs(host.KernelRelease)
-	host.Features = probeFeatures()
+	host.Features = probeFeatures(host.KernelRelease, host.Configs)
 	host.Packages = readPackageVersions()
 	return host
 }
@@ -206,22 +206,40 @@ func readKernelConfigs(release string) map[string]bool {
 // probeFeatures populates the HostInfo.Features map. Booleans are always
 // written when the probe could run; facts that need root (sudoers rules) are
 // only asserted when positively observed, leaving them absent (= unknown).
-func probeFeatures() map[string]bool {
+// algif_aead_available is tri-state: it is written only when the probe can
+// decide, otherwise it stays absent so the gate answers unknown.
+func probeFeatures(release string, configs map[string]bool) map[string]bool {
 	f := map[string]bool{}
 	f["pkexec_setuid"] = isSetuidRegular("/usr/bin/pkexec")
 	f["suid_glibc_binary"] = hasDynamicSetuidBinary()
 	f["unprivileged_userns"] = unprivilegedUsernsAllowed()
+	if restricted, known := apparmorRestrictsUserns(); known {
+		f["apparmor_restrict_userns"] = restricted
+	}
 	f["fuse"] = pathExists("/dev/fuse")
 	f["io_uring_enabled"] = ioUringEnabled()
+	// sudo userland facts (CVE-2021-3156 / CVE-2025-32463 / CVE-2025-32462).
+	// sudo_setuid is always reported once the probe ran: false means both
+	// well-known sudo paths were observed without the setuid bit, which makes
+	// the sudo LPE entries ineligible rather than unknown.
+	f["sudo_setuid"] = isSetuidRegular("/usr/bin/sudo") || isSetuidRegular("/bin/sudo")
 	if hasSudoersNegatedRootRule() {
 		f["sudoers_allow_all_except_root"] = true
 	}
+	// Best-effort sudoers probes: only a positive read asserts true. An
+	// unreadable sudoers file (the normal case for a non-root agent) leaves
+	// the key absent, so the gate answers unknown instead of guessing.
+	if hasSudoersChrootRule() {
+		f["sudoers_allows_chroot"] = true
+	}
+	if hasSudoersHostScopedRule() {
+		f["sudoers_host_scoped_rule"] = true
+	}
+	// AF_ALG AEAD availability: true/false only when the facts decide.
+	if available, known := algifAeadAvailable(release, configs); known {
+		f["algif_aead_available"] = available
+	}
 	return f
-}
-
-func pathExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 func isSetuidRegular(path string) bool {
@@ -270,6 +288,13 @@ func hasDynamicSetuidBinary() bool {
 // unprivileged user namespaces: kernel.unprivileged_userns_clone and
 // user.max_user_namespaces. Missing files mean "not restricted".
 func unprivilegedUsernsAllowed() bool {
+	// Ubuntu 24.04+ restricts unprivileged user namespace creation through
+	// AppArmor unless the calling process is confined by a profile that
+	// allows it. For the agent's own (unconfined) context this behaves as
+	// "not allowed", so report the feature as absent rather than eligible.
+	if restricted, known := apparmorRestrictsUserns(); known && restricted {
+		return false
+	}
 	if data, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone"); err == nil {
 		if strings.TrimSpace(string(data)) == "0" {
 			return false
@@ -290,48 +315,6 @@ func ioUringEnabled() bool {
 		return true
 	}
 	return strings.TrimSpace(string(data)) == "0"
-}
-
-var sudoersNegatedRootRE = regexp.MustCompile(`(?i)\(\s*ALL\s*,\s*!\s*root\s*\)`)
-
-// hasSudoersNegatedRootRule is a best-effort read of /etc/sudoers and
-// /etc/sudoers.d/* for a "(ALL, !root)"-style runas list. It only reports
-// true when positively observed; an unreadable file yields false (= the
-// feature stays unreported/unknown in Evaluate).
-func hasSudoersNegatedRootRule() bool {
-	paths := []string{"/etc/sudoers"}
-	if entries, err := os.ReadDir("/etc/sudoers.d"); err == nil {
-		for i, e := range entries {
-			if i >= 64 || e.IsDir() || strings.HasPrefix(e.Name(), ".") || strings.HasSuffix(e.Name(), "~") {
-				continue
-			}
-			paths = append(paths, filepath.Join("/etc/sudoers.d", e.Name()))
-		}
-	}
-	for _, p := range paths {
-		f, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64*1024), 1<<20)
-		found := false
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if sudoersNegatedRootRE.MatchString(line) {
-				found = true
-				break
-			}
-		}
-		_ = f.Close()
-		if found {
-			return true
-		}
-	}
-	return false
 }
 
 // readPackageVersions returns canonical package versions from dpkg status, or

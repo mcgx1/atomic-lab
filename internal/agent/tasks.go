@@ -227,6 +227,13 @@ func (a *Agent) privescCheck() privescCheckResult {
 		if kernelAtLeast(major, minor, patch, 5, 11, 0) && kernelLess(major, minor, patch, 6, 3, 0) {
 			res.Candidates = append(res.Candidates, privescCandidate{ID: "overlayfs_2023_0386", CVE: "CVE-2023-0386", Name: "OverlayFS capability copy-up uid mapping", Confidence: "low", Reason: "OverlayFS uid-mapping flaw; verify distro kernel fix status"})
 		}
+		// CopyFail (CVE-2026-31431): algif_aead in-place decrypt on
+		// splice-pinned pages, page-cache write. 4.17+ has algif_aead; the
+		// real gate is the structured eligibility attached below (AF_ALG
+		// AEAD reachable, upstream fix window, tested distro line).
+		if kernelAtLeast(major, minor, patch, 4, 17, 0) && kernelLess(major, minor, patch, 7, 1, 0) {
+			res.Candidates = append(res.Candidates, privescCandidate{ID: "copyfail_2026_31431", CVE: "CVE-2026-31431", Name: "CopyFail algif_aead page-cache write", Confidence: "low", Reason: "kernel 4.17+ with algif_aead present on most builds; requires AF_ALG AEAD and an unpatched vendor kernel; eligibility below is a hint only"})
+		}
 	}
 	if osID != "" && osID != "unknown" {
 		res.Candidates = append(res.Candidates,
@@ -234,7 +241,8 @@ func (a *Agent) privescCheck() privescCheckResult {
 			privescCandidate{ID: "sudo_uid_neg1", CVE: "CVE-2019-14287", Name: "sudo -u#-1 uid confusion", Confidence: "low", Reason: "sudo before 1.8.28 with a sudoers rule such as ALL=(ALL, !root); verify sudo version and rules"},
 			privescCandidate{ID: "sudoedit", CVE: "CVE-2021-3156", Name: "sudo Baron Samedit", Confidence: "low", Reason: "verify installed sudo package version manually"},
 			privescCandidate{ID: "glibc_tunables", CVE: "CVE-2023-4911", Name: "glibc ld.so GLIBC_TUNABLES Looney Tunables", Confidence: "low", Reason: "verify installed glibc version (2.34+ affected range) and SUID binaries manually"},
-			privescCandidate{ID: "sudo_chroot", CVE: "CVE-2025-32463", Name: "sudo --chroot nsswitch.conf local root", Confidence: "low", Reason: "sudo before 1.9.17p1; verify installed sudo version manually"},
+			privescCandidate{ID: "sudo_chroot", CVE: "CVE-2025-32463", Name: "sudo --chroot nsswitch.conf local root", Confidence: "low", Reason: "sudo 1.9.14-1.9.17 affected; fixed in 1.9.17p1; also needs a sudoers rule that allows -R"},
+			privescCandidate{ID: "sudo_host_option", CVE: "CVE-2025-32462", Name: "sudo --host option host-scoped sudoers rule", Confidence: "low", Reason: "sudo 1.8.8-1.9.17 with a host-scoped sudoers rule (host field neither ALL nor the current host); verify sudo version and rules manually"},
 		)
 	}
 	if software := parseDpkgStatus(a.cfg.DpkgStatusPath); len(software) > 0 {

@@ -20,13 +20,15 @@ type TargetDTO struct {
 // stop_on_success: false). It is carried in Job.Spec (spec_json) under
 // "credential_policy" and, when populated, in Job.CredentialPolicy.
 type CredentialPolicy struct {
-	MaxAttemptsPerTarget *int  `json:"max_attempts_per_target,omitempty"`
-	PerTargetDelayMs     *int  `json:"per_target_delay_ms,omitempty"`
-	BackoffBaseMs        *int  `json:"backoff_base_ms,omitempty"`
-	BackoffMaxMs         *int  `json:"backoff_max_ms,omitempty"`
-	StopOnSuccess        *bool `json:"stop_on_success,omitempty"`
-	LockoutCooldownSec   *int  `json:"lockout_cooldown_sec,omitempty"`
-	MaxUnknownErrors     *int  `json:"max_unknown_errors,omitempty"`
+	MaxAttemptsPerTarget    *int  `json:"max_attempts_per_target,omitempty"`
+	PerTargetDelayMs        *int  `json:"per_target_delay_ms,omitempty"`
+	BackoffBaseMs           *int  `json:"backoff_base_ms,omitempty"`
+	BackoffMaxMs            *int  `json:"backoff_max_ms,omitempty"`
+	StopOnSuccess           *bool `json:"stop_on_success,omitempty"`
+	LockoutCooldownSec      *int  `json:"lockout_cooldown_sec,omitempty"`
+	MaxUnknownErrors        *int  `json:"max_unknown_errors,omitempty"`
+	JitterPercent           *int  `json:"jitter_percent,omitempty"`
+	GlobalAttemptsPerSecond *int  `json:"global_attempts_per_second,omitempty"`
 }
 
 type Job struct {

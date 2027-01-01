@@ -25,3 +25,36 @@ c2.data
 
 # Downloaded third-party botnet source collection (huge, untrusted)
 /botnet-sources/
+
+# ---- Local lab runtime secrets / credentials (NEVER commit) ----
+/lab-credentials.txt
+/credentials*.txt
+*.key
+*.pem
+/configs/c2.toml
+/configs/admin_authorized_keys
+/configs/admin_ed25519_key
+/configs/admin_ed25519_key.pub
+/configs/lab-profile.json
+
+# ---- Runtime evidence, generated reports, browser profiles, logs ----
+/evidence/
+/evolution/
+/research-temp/
+/dashboard/.edge-profile/
+/dashboard/.edge-headless*/
+/dashboard/geo-cache.json
+/dashboard/*.log
+/dashboard/*.pid
+/dashboard/.check*.js
+*.pid
+/*.log
+/ANALYSIS.md
+/BUILD-REPORT.md
+/RUN-REPORT.md
+/INTRANET-REPORT.md
+/VM-PERSIST-REPORT.md
+/MANIFEST.csv
+/MANIFEST.sha256
+/_meta/
+

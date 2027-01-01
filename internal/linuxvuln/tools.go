@@ -9,7 +9,7 @@ type ExternalTool struct {
 	Repo         string   `json:"repo"`
 	RawScript    string   `json:"raw_script,omitempty"`
 	ReleaseURL   string   `json:"release_url,omitempty"`
-	Kind         string   `json:"kind"` // shell-script, go-binary, c-source, reference
+	Kind         string   `json:"kind"` // shell-script, python-script, go-binary, c-source, reference
 	CVEs         []string `json:"cves,omitempty"`
 	Description  string   `json:"description"`
 	AtomicLabUse string   `json:"atomic_lab_use"`
@@ -49,6 +49,18 @@ func Tools() []ExternalTool {
 			Kind: "c-source", CVEs: []string{"CVE-2022-0847"},
 			Description:  "Third-party Dirty Pipe proof-of-concept reference for Linux kernels 5.8-5.16.",
 			AtomicLabUse: "Reference only: Atomic-Lab already has built-in linux/amd64 SUID ELF lab harness; external harness also supported at PrivescHarnessDir/CVE-2022-0847",
+		},
+		{
+			ID: "CVE-2021-3156", Name: "sudo Baron Samedit public PoC reference (blasty/CVE-2021-3156)", Repo: "https://github.com/blasty/CVE-2021-3156",
+			Kind: "c-source", CVEs: []string{"CVE-2021-3156"},
+			Description:  "Public exploit for the sudoedit shell-mode argument unescaping heap overflow (sudo 1.7.7-1.9.5p1). Carries build-specific layouts for a few x86-64 sudo packages.",
+			AtomicLabUse: "Reference only: operator builds it in a disposable lab, wraps it as PrivescHarnessDir/CVE-2021-3156 (non-interactive, root-owned marker check); not bundled, not auto-downloaded. The sudo build must match the PoC target.",
+		},
+		{
+			ID: "CVE-2026-31431", Name: "CopyFail public PoC (theori-io/copy-fail-CVE-2026-31431)", Repo: "https://github.com/theori-io/copy-fail-CVE-2026-31431",
+			Kind: "python-script", CVEs: []string{"CVE-2026-31431"},
+			Description:  "Deterministic algif_aead page-cache write (CVE-2026-31431): a small Python 3.10+ PoC that rewrites the page cache of a setuid binary without touching the disk.",
+			AtomicLabUse: "Operator-supplied lab harness only: place an executable wrapper named PrivescHarnessDir/CVE-2026-31431 that runs the PoC and verifies a root-owned marker; not bundled, not auto-downloaded. Reboot or drop_caches the disposable VM afterwards.",
 		},
 		{
 			ID: "linux-kernel-exploitation", Name: "xairy/linux-kernel-exploitation", Repo: "https://github.com/xairy/linux-kernel-exploitation",

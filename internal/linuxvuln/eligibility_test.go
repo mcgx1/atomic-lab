@@ -603,7 +603,9 @@ func TestEvaluateUngatedEntries(t *testing.T) {
 	if !e0847.LocalPrivesc || !strings.Contains(e0847.ExploitSupport, "builtin-linux-amd64-dirtypipe-suid-elf") {
 		t.Fatalf("CVE-2022-0847 semantics changed: %+v", e0847)
 	}
-	if got, want := len(Catalog()), 14; got != want {
+	// 14 original entries + CVE-2021-3156 (sudo Baron Samedit),
+	// CVE-2025-32462 (sudo --host) and CVE-2026-31431 (CopyFail).
+	if got, want := len(Catalog()), 17; got != want {
 		t.Fatalf("catalog entry count changed: got %d, want %d", got, want)
 	}
 }

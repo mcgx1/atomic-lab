@@ -22,9 +22,13 @@ type credentialProfileFile struct {
 }
 
 type credentialProfileEntry struct {
-	ID          string `json:"id"`
-	UsernameEnc []byte `json:"username_enc"`
-	PasswordEnc []byte `json:"password_enc"`
+	ID          string   `json:"id"`
+	Service     string   `json:"service,omitempty"`
+	Vendor      string   `json:"vendor,omitempty"`
+	Weight      int      `json:"weight,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	UsernameEnc []byte   `json:"username_enc"`
+	PasswordEnc []byte   `json:"password_enc"`
 }
 
 // SaveCredentialProfile encrypts credentials and writes them to path (0600).
@@ -55,7 +59,14 @@ func SaveCredentialProfile(v *vault.Vault, path, profile string, creds []Credent
 		if id == "" {
 			id = fmt.Sprintf("cred-%d", i+1)
 		}
-		doc.Entries = append(doc.Entries, credentialProfileEntry{ID: id, UsernameEnc: ue, PasswordEnc: pe})
+		var tags []string
+		if len(c.Tags) > 0 {
+			tags = append([]string(nil), c.Tags...)
+		}
+		doc.Entries = append(doc.Entries, credentialProfileEntry{
+			ID: id, Service: c.Service, Vendor: c.Vendor, Weight: c.Weight, Tags: tags,
+			UsernameEnc: ue, PasswordEnc: pe,
+		})
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -105,7 +116,14 @@ func LoadCredentialProfile(v *vault.Vault, path string) ([]Credential, error) {
 		if id == "" {
 			id = fmt.Sprintf("cred-%d", i+1)
 		}
-		out = append(out, Credential{ID: id, Profile: doc.Profile, Username: user, Password: pass})
+		var tags []string
+		if len(e.Tags) > 0 {
+			tags = append([]string(nil), e.Tags...)
+		}
+		out = append(out, Credential{
+			ID: id, Profile: doc.Profile, Service: e.Service, Vendor: e.Vendor, Weight: e.Weight, Tags: tags,
+			Username: user, Password: pass,
+		})
 	}
 	return out, nil
 }
@@ -140,12 +158,23 @@ type CredentialPolicy struct {
 	// transport/scope/timeout/protocol failures). 0 = stop on the first
 	// non-auth error, which is the historical behaviour.
 	MaxUnknownErrors int `json:"max_unknown_errors,omitempty"`
+	// JitterPercent randomises each pacing wait by +/- this percentage so
+	// repeated attempts do not share an exact fixed cadence. 0 = no jitter
+	// (historical behaviour). Clamped to 0..100.
+	JitterPercent int `json:"jitter_percent,omitempty"`
+	// GlobalAttemptsPerSecond caps credential attempts per Engine across all
+	// targets and jobs sharing that Engine (a token-bucket style pacer).
+	// 0 = disabled (historical behaviour).
+	GlobalAttemptsPerSecond int `json:"global_attempts_per_second,omitempty"`
 }
 
 // Hard ceilings so a bad job spec cannot produce absurd sleeps or cooldowns.
 const (
-	maxCredentialDelayMs     = 5 * 60 * 1000 // 5 minutes per delay/backoff step
-	maxCredentialCooldownSec = 24 * 60 * 60  // 24 hours
+	maxCredentialDelayMs        = 5 * 60 * 1000 // 5 minutes per delay/backoff step
+	maxCredentialCooldownSec    = 24 * 60 * 60  // 24 hours
+	maxCredentialJitterPercent  = 100
+	maxCredentialGlobalRate     = 1000 // attempts per second, hard ceiling
+	maxCredentialJitteredWaitMs = 2 * maxCredentialDelayMs
 )
 
 // IsZero reports whether p is the zero policy (historical behaviour).
@@ -167,6 +196,8 @@ func (p CredentialPolicy) sanitized() CredentialPolicy {
 	p.BackoffBaseMs = clamp(p.BackoffBaseMs, maxCredentialDelayMs)
 	p.BackoffMaxMs = clamp(p.BackoffMaxMs, maxCredentialDelayMs)
 	p.LockoutCooldownSec = clamp(p.LockoutCooldownSec, maxCredentialCooldownSec)
+	p.JitterPercent = clamp(p.JitterPercent, maxCredentialJitterPercent)
+	p.GlobalAttemptsPerSecond = clamp(p.GlobalAttemptsPerSecond, maxCredentialGlobalRate)
 	if p.MaxAttemptsPerTarget < 0 {
 		p.MaxAttemptsPerTarget = 0
 	}
@@ -213,4 +244,38 @@ func (p CredentialPolicy) waitAfterFailures(failures int) time.Duration {
 	}
 	s := p.sanitized()
 	return time.Duration(s.PerTargetDelayMs)*time.Millisecond + s.backoff(failures)
+}
+
+// waitAfterFailuresWithJitter applies the policy's +/- JitterPercent to the
+// deterministic wait, using sample in [0,1] (normally a uniform random value).
+// With JitterPercent=0 it is identical to waitAfterFailures, preserving the
+// historical deterministic behaviour and existing tests.
+func (p CredentialPolicy) waitAfterFailuresWithJitter(failures int, sample float64) time.Duration {
+	base := p.waitAfterFailures(failures)
+	if base <= 0 {
+		return base
+	}
+	pct := p.sanitized().JitterPercent
+	if pct == 0 {
+		return base
+	}
+	if sample < 0 {
+		sample = 0
+	} else if sample > 1 {
+		sample = 1
+	}
+	spread := base * time.Duration(pct) / 100
+	if spread <= 0 {
+		return base
+	}
+	offset := time.Duration((2*sample - 1) * float64(spread))
+	wait := base + offset
+	if wait < 0 {
+		return 0
+	}
+	limit := time.Duration(maxCredentialJitteredWaitMs) * time.Millisecond
+	if wait > limit {
+		return limit
+	}
+	return wait
 }

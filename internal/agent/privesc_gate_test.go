@@ -124,15 +124,19 @@ func TestPrivescCheckAttachesEligibilityToEveryCandidate(t *testing.T) {
 			t.Fatalf("candidate %q verdict %q without reasons", c.ID, c.Eligibility.Verdict)
 		}
 	}
-	// Candidates without a structured catalog entry stay unknown, never eligible.
-	for _, id := range []string{"sudoedit"} {
-		c, ok := byID[id]
-		if !ok {
-			t.Fatalf("legacy candidate %q disappeared", id)
-		}
-		if c.Eligibility.Verdict != "unknown" {
-			t.Fatalf("legacy candidate %q should be unknown (no structured entry), got %+v", id, c.Eligibility)
-		}
+	// sudoedit (CVE-2021-3156) now carries a structured catalog entry. With
+	// this fixture's sudo 1.9.15p5-3ubuntu5 it is at/above the 1.9.5p2 series
+	// fix, so the verdict is ineligible; on a non-Linux runner the GOOS gate
+	// alone is decisive. It must never remain the old "no entry" unknown.
+	sudoedit, ok := byID["sudoedit"]
+	if !ok {
+		t.Fatal("legacy candidate \"sudoedit\" disappeared")
+	}
+	if sudoedit.Eligibility == nil || sudoedit.Eligibility.Verdict != "ineligible" {
+		t.Fatalf("sudoedit should be ineligible via the 1.9.5p2 series fix, got %+v", sudoedit.Eligibility)
+	}
+	if len(sudoedit.Eligibility.Reasons) == 0 {
+		t.Fatalf("sudoedit ineligible verdict needs reasons")
 	}
 	// Remote/inventory catalog candidates are not part of the local gate.
 	for _, id := range []string{"openssh_regresshion_pkg", "xz_backdoor_pkg"} {

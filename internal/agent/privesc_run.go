@@ -20,6 +20,37 @@ import (
 type privescRunRequest struct {
 	CVE string `json:"cve,omitempty"`
 	ID  string `json:"id,omitempty"`
+	// TimeoutSec optionally overrides the harness timeout for this run
+	// (seconds). Zero keeps the default (60s, or the catalog entry's
+	// HarnessTimeoutSec when it raises it). Values are clamped to [1, 600].
+	TimeoutSec int `json:"timeout_sec,omitempty"`
+}
+
+const (
+	// defaultPrivescTimeoutSec is the historical hard limit for one harness run.
+	defaultPrivescTimeoutSec = 60
+	// maxPrivescTimeoutSec bounds the per-request override.
+	maxPrivescTimeoutSec = 600
+)
+
+// privescRunTimeout resolves the timeout for one harness run. Precedence:
+// per-request timeout_sec > catalog HarnessTimeoutSec > 60s default; the
+// result is clamped to [1s, 600s].
+func privescRunTimeout(cve string, requestedSec int) time.Duration {
+	sec := defaultPrivescTimeoutSec
+	if e, ok := privescCatalogIndex()[strings.ToUpper(strings.TrimSpace(cve))]; ok && e.HarnessTimeoutSec > 0 {
+		sec = e.HarnessTimeoutSec
+	}
+	if requestedSec > 0 {
+		sec = requestedSec
+	}
+	if sec < 1 {
+		sec = 1
+	}
+	if sec > maxPrivescTimeoutSec {
+		sec = maxPrivescTimeoutSec
+	}
+	return time.Duration(sec) * time.Second
 }
 
 // privescRunMu serializes local privesc lab runs inside one Agent process.
@@ -86,7 +117,17 @@ func (a *Agent) privescRun(ctx context.Context, raw json.RawMessage) (string, st
 	if path == "" {
 		return privescHarnessError("ERR_LAB_HARNESS_REQUIRED", fmt.Sprintf("no executable lab harness for %s in %s", cve, dir))
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	started := time.Now()
+	timeout := privescRunTimeout(cve, req.TimeoutSec)
+	timeoutSec := int(timeout / time.Second)
+	// Eligibility is advisory only for operator-supplied harnesses: a manually
+	// supplied harness may target an environment the catalog does not model, so
+	// the gate never blocks execution here. The verdict is attached to the
+	// result JSON for the operator to read. It is computed before the run so a
+	// timeout result can still carry it together with the partial output.
+	eligibility := privescEligibilityFor(cve, a.privescCurrentHost())
+	const eligibilityNote = "advisory only: operator-supplied lab harness was executed regardless of the eligibility verdict"
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, path)
 	// Never invoke through a shell; the harness is an operator-controlled binary.
@@ -113,23 +154,26 @@ func (a *Agent) privescRun(ctx context.Context, raw json.RawMessage) (string, st
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			code = "ERR_TIMEOUT"
 		}
-		return privescHarnessError(code, runCtx.Err().Error())
+		// Partial output captured before the kill is still returned, together
+		// with the advisory verdict and the effective timeout, so a truncated
+		// kernel harness run is diagnosable instead of opaque.
+		result, _ := json.Marshal(map[string]any{
+			"cve": cve, "harness": filepath.Base(path), "exit_code": -1, "output": output,
+			"error": runCtx.Err().Error(), "code": code, "timeout_sec": timeoutSec,
+			"elapsed_ms":  time.Since(started).Milliseconds(),
+			"eligibility": eligibility, "eligibility_note": eligibilityNote,
+		})
+		return "error", code, result
 	}
-	// Eligibility is advisory only for operator-supplied harnesses: a manually
-	// supplied harness may target an environment the catalog does not model, so
-	// the gate never blocks execution here. The verdict is attached to the
-	// result JSON for the operator to read.
-	eligibility := privescEligibilityFor(cve, a.privescCurrentHost())
-	const eligibilityNote = "advisory only: operator-supplied lab harness was executed regardless of the eligibility verdict"
 	if err != nil {
 		exitCode := -1
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			exitCode = ee.ExitCode()
 		}
-		result, _ := json.Marshal(map[string]any{"cve": cve, "harness": filepath.Base(path), "exit_code": exitCode, "output": output, "error": err.Error(), "eligibility": eligibility, "eligibility_note": eligibilityNote})
+		result, _ := json.Marshal(map[string]any{"cve": cve, "harness": filepath.Base(path), "exit_code": exitCode, "output": output, "error": err.Error(), "timeout_sec": timeoutSec, "elapsed_ms": time.Since(started).Milliseconds(), "eligibility": eligibility, "eligibility_note": eligibilityNote})
 		return "error", "ERR_HARNESS_FAILED", result
 	}
-	result, _ := json.Marshal(map[string]any{"cve": cve, "harness": filepath.Base(path), "exit_code": 0, "output": output, "note": "operator-supplied lab harness executed", "eligibility": eligibility, "eligibility_note": eligibilityNote})
+	result, _ := json.Marshal(map[string]any{"cve": cve, "harness": filepath.Base(path), "exit_code": 0, "output": output, "note": "operator-supplied lab harness executed", "timeout_sec": timeoutSec, "elapsed_ms": time.Since(started).Milliseconds(), "eligibility": eligibility, "eligibility_note": eligibilityNote})
 	return "ok", "", result
 }
